@@ -1,0 +1,10 @@
+services:
+  stock-regression:
+    build: .
+    container_name: stock-regression
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      - PORT=8000
+      - CACHE_TTL_SECONDS=${CACHE_TTL_SECONDS:-1800}

@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta
+    name="description"
+    content="Analysez la droite de régression long terme (10 ans et 20 ans) des actions en bourse avec canaux d'écarts-types ±1σ et ±2σ, pente CAGR et R²."
+  >
+  <title>Stock Regression — Droite de régression boursière 10 ans &amp; 20 ans</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  >
+  <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Aller au contenu principal</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path d="M3 18.5L21 5.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M3 13.5L21 0.5" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2.5 2.5" opacity="0.5"/>
+            <path d="M3 23.5L21 10.5" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2.5 2.5" opacity="0.5"/>
+            <path d="M3 17L7.5 14L11 15.5L15.5 8.5L18.5 10L21 6.5" stroke="var(--accent-strong)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <div>
+          <p class="brand-title">Stock Regression</p>
+          <p class="brand-subtitle">Droite de régression &amp; canaux d'écarts-types (10 ans / 20 ans)</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          id="theme-toggle"
+          class="btn-ghost"
+          aria-label="Basculer le thème clair ou sombre"
+          aria-pressed="false"
+        >
+          <span id="theme-icon" aria-hidden="true">◐</span>
+          <span id="theme-label">Thème auto</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container main-layout">
+    <section class="toolbar-panel" aria-label="Sélection de l'action et paramètres">
+      <div class="search-row">
+        <search class="ticker-search">
+          <form id="search-form" autocomplete="off">
+            <label for="ticker-input" class="visually-hidden">
+              Rechercher une action par nom ou symbole Yahoo Finance
+            </label>
+            <div class="search-input-wrap">
+              <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/>
+                <path d="M20 20L16.2 16.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+              <input
+                type="search"
+                id="ticker-input"
+                name="symbol"
+                placeholder="Rechercher une action (ex : L'Oréal, OR.PA, Air Liquide, MSFT, AAPL)..."
+                role="combobox"
+                aria-expanded="false"
+                aria-controls="search-listbox"
+                aria-autocomplete="list"
+                aria-activedescendant=""
+                spellcheck="false"
+              >
+              <button type="submit" id="search-submit" class="btn-primary">Analyser</button>
+            </div>
+            <ul id="search-listbox" class="search-dropdown" role="listbox" hidden></ul>
+          </form>
+        </search>
+
+        <div class="horizon-group" role="group" aria-label="Horizon historique">
+          <button type="button" class="seg-btn" data-horizon="5y" aria-pressed="false">5 ans</button>
+          <button type="button" class="seg-btn is-primary-horizon is-active" data-horizon="10y" aria-pressed="true">10 ans</button>
+          <button type="button" class="seg-btn" data-horizon="15y" aria-pressed="false">15 ans</button>
+          <button type="button" class="seg-btn is-primary-horizon" data-horizon="20y" aria-pressed="false">20 ans</button>
+          <button type="button" class="seg-btn" data-horizon="max" aria-pressed="false">Max</button>
+        </div>
+      </div>
+
+      <div class="quick-picks" aria-label="Actions populaires">
+        <span class="quick-label">Exemples :</span>
+        <div id="quick-picks-list" class="quick-picks-list">
+          <button type="button" class="chip" data-symbol="OR.PA">OR.PA · L'Oréal</button>
+          <button type="button" class="chip" data-symbol="AI.PA">AI.PA · Air Liquide</button>
+          <button type="button" class="chip" data-symbol="MC.PA">MC.PA · LVMH</button>
+          <button type="button" class="chip" data-symbol="RMS.PA">RMS.PA · Hermès</button>
+          <button type="button" class="chip" data-symbol="ASML.AS">ASML.AS · ASML</button>
+          <button type="button" class="chip" data-symbol="MSFT">MSFT · Microsoft</button>
+          <button type="button" class="chip" data-symbol="AAPL">AAPL · Apple</button>
+          <button type="button" class="chip" data-symbol="^GSPC">^GSPC · S&amp;P 500</button>
+        </div>
+      </div>
+
+      <div class="params-row" aria-label="Options de calcul de la régression">
+        <div class="param-control">
+          <span class="param-label">Modèle</span>
+          <div class="mini-seg" role="group" aria-label="Modèle de régression">
+            <button type="button" class="mini-btn is-active" data-mode="log" aria-pressed="true">Log (Hiboo)</button>
+            <button type="button" class="mini-btn" data-mode="linear" aria-pressed="false">Linéaire</button>
+          </div>
+        </div>
+
+        <div class="param-control">
+          <span class="param-label">Série</span>
+          <div class="mini-seg" role="group" aria-label="Type de prix">
+            <button type="button" class="mini-btn is-active" data-price-type="close" aria-pressed="true">Cours (splits)</button>
+            <button type="button" class="mini-btn" data-price-type="adj_close" aria-pressed="false">Div. réinvestis</button>
+          </div>
+        </div>
+
+        <div class="param-control">
+          <span class="param-label">Pas</span>
+          <div class="mini-seg" role="group" aria-label="Fréquence des données">
+            <button type="button" class="mini-btn" data-interval="1d" aria-pressed="false">Jour</button>
+            <button type="button" class="mini-btn is-active" data-interval="1wk" aria-pressed="true">Semaine</button>
+            <button type="button" class="mini-btn" data-interval="1mo" aria-pressed="false">Mois</button>
+          </div>
+        </div>
+
+        <label class="checkbox-control">
+          <input type="checkbox" id="toggle-2s" checked>
+          <span>Afficher ±2σ</span>
+        </label>
+      </div>
+    </section>
+
+    <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+    <section class="stock-header" aria-label="Résumé du titre sélectionné">
+      <div class="stock-identity">
+        <div class="stock-title-line">
+          <h1 id="stock-name">Chargement...</h1>
+          <span id="stock-symbol" class="ticker-tag">—</span>
+          <span id="stock-meta" class="stock-meta"></span>
+        </div>
+        <p id="stock-period" class="stock-period"></p>
+      </div>
+      <div id="valuation-badge" class="valuation-badge" data-zone="fair">
+        <span class="zone-indicator" aria-hidden="true">●</span>
+        <span id="valuation-label">—</span>
+      </div>
+    </section>
+
+    <section class="metrics-strip" aria-label="Indicateurs clés de la régression">
+      <article class="metric-cell">
+        <h2 class="metric-label">Cours actuel</h2>
+        <p id="metric-price" class="metric-value mono">—</p>
+        <p id="metric-price-sub" class="metric-sub">—</p>
+      </article>
+      <article class="metric-cell">
+        <h2 class="metric-label">Droite centrale</h2>
+        <p id="metric-theoretical" class="metric-value mono">—</p>
+        <p id="metric-theoretical-sub" class="metric-sub">Cours théorique au jour J</p>
+      </article>
+      <article class="metric-cell">
+        <h2 class="metric-label">Écart à la droite</h2>
+        <p id="metric-deviation" class="metric-value mono">—</p>
+        <p id="metric-zscore" class="metric-sub mono">—</p>
+      </article>
+      <article class="metric-cell">
+        <h2 class="metric-label">Pente annuelle (CAGR)</h2>
+        <p id="metric-cagr" class="metric-value mono">—</p>
+        <p id="metric-total-return" class="metric-sub mono">—</p>
+      </article>
+      <article class="metric-cell">
+        <h2 class="metric-label">Corrélation (R²) &amp; σ</h2>
+        <p id="metric-r2" class="metric-value mono">—</p>
+        <p id="metric-sigma-band" class="metric-sub mono">—</p>
+      </article>
+    </section>
+
+    <figure class="chart-card">
+      <div class="chart-topbar">
+        <div class="chart-legend" aria-label="Légende du graphique">
+          <span class="legend-item"><span class="swatch swatch-price" aria-hidden="true"></span>Cours</span>
+          <span class="legend-item"><span class="swatch swatch-reg" aria-hidden="true"></span>Droite centrale</span>
+          <span class="legend-item"><span class="swatch swatch-1s" aria-hidden="true"></span>Canal ±1σ</span>
+          <span class="legend-item" id="legend-2s"><span class="swatch swatch-2s" aria-hidden="true"></span>Canal ±2σ</span>
+        </div>
+        <p id="chart-scale-note" class="chart-scale-note">Échelle logarithmique</p>
+      </div>
+
+      <div class="chart-stage" id="chart-stage">
+        <canvas
+          id="regression-chart"
+          role="img"
+          aria-label="Graphique de la droite de régression boursière"
+        ></canvas>
+        <div id="chart-loading" class="chart-overlay" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Récupération de l'historique et calcul de la régression...</span>
+        </div>
+        <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+      </div>
+
+      <figcaption id="chart-caption" class="chart-caption">
+        Survolez le graphique pour inspecter la date, le cours, la valeur de la droite centrale et l'écart en écarts-types (σ).
+      </figcaption>
+    </figure>
+
+    <section class="comparison-section" aria-labelledby="comparison-heading">
+      <div class="section-head">
+        <h2 id="comparison-heading">Comparaison multi-horizons (5 ans / 10 ans / 20 ans)</h2>
+        <p class="section-hint">Cliquez sur une ligne pour basculer le graphique sur cet horizon.</p>
+      </div>
+      <div class="table-scroll">
+        <table class="comparison-table">
+          <thead>
+            <tr>
+              <th scope="col">Horizon</th>
+              <th scope="col">Pente (CAGR)</th>
+              <th scope="col">R²</th>
+              <th scope="col">Droite centrale</th>
+              <th scope="col">Écart (%)</th>
+              <th scope="col">Position (σ)</th>
+              <th scope="col">Zone</th>
+            </tr>
+          </thead>
+          <tbody id="comparison-tbody">
+            <tr>
+              <td colspan="7" class="table-empty">En attente de données...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="methodology-section" aria-label="Méthodologie mathématique">
+      <details id="methodology-details">
+        <summary>Méthodologie de calcul (base style Hiboo — ajustable)</summary>
+        <div class="methodology-body">
+          <div class="formula-grid">
+            <div class="formula-item">
+              <h3>1. Modèle log-linéaire (par défaut)</h3>
+              <p>
+                On applique une régression linéaire par moindres carrés ordinaires sur le logarithme du cours
+                <code>y(t) = ln(P(t))</code> en fonction du temps exact en années <code>t</code> :
+                <code>ŷ(t) = α + β·t</code>, d'où la courbe centrale <code>P̂(t) = exp(α + β·t)</code>.
+              </p>
+            </div>
+            <div class="formula-item">
+              <h3>2. Pente annuelle (CAGR) &amp; canaux ±1σ / ±2σ</h3>
+              <p>
+                La croissance annuelle composée de tendance vaut <code>CAGR = exp(β) − 1</code>.
+                L'écart-type <code>σ</code> est calculé sur les résidus logarithmiques <code>rᵢ = ln(Pᵢ) − ŷᵢ</code>,
+                produisant des bornes multiplicatives <code>P̂(t)·exp(±k·σ)</code> parfaitement parallèles en échelle logarithmique.
+              </p>
+            </div>
+          </div>
+          <ul id="methodology-notes" class="methodology-notes"></ul>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>Données historiques fournies via Yahoo Finance. Outil d'analyse statistique uniquement — ne constitue pas un conseil en investissement.</p>
+      <p class="mono">Stock Regression · FastAPI + Vanilla JS</p>
+    </div>
+  </footer>
+
+  <script src="/static/js/chart.js" defer></script>
+  <script src="/static/js/app.js" defer></script>
+</body>
+</html>
