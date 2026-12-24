@@ -1,19 +1,21 @@
 # Stock Regression
 
-Application web d'analyse de **droite de régression boursière long terme (10 ans / 20 ans)** inspirée de la méthodologie **Hiboo** (régression log-linéaire + canaux d'écarts-types ±1σ / ±2σ).
+Application web d'analyse de **droite de régression boursière long terme (10 ans / 20 ans / depuis 2003)** fidèle à la méthodologie **Hiboo** (loi log-normale, dividendes réinvestis, canaux d'écarts-types $\pm 1\sigma$ / $\pm 2\sigma$, volatilité et test de stabilité 10 ans vs 20 ans).
 
 Conçue pour être légère, sans clé API externe (données historiques Yahoo Finance via `yfinance`) et prête pour un déploiement ultérieur sur VPS avec Docker.
 
-## Fonctionnalités
+## Méthodologie Hiboo implémentée
 
-- **Recherche d'actions** : valeurs françaises/européennes (PEA / CAC 40 : `OR.PA`, `AI.PA`, `MC.PA`, `RMS.PA`, `ASML.AS`…), actions US (`MSFT`, `AAPL`, `NVDA`…), indices (`^FCHI`, `^GSPC`) et recherche en direct sur l'ensemble des tickers Yahoo Finance.
-- **Horizons 10 ans et 20 ans** en accès direct (plus 5 ans, 15 ans et Max) + tableau comparatif multi-horizons.
-- **Droite de régression style Hiboo** :
-  - Régression **log-linéaire** par défaut sur $\ln(P_t)$ en fonction du temps exact en années (droite centrale + canaux multiplicatifs ±1σ et ±2σ parallèles en échelle logarithmique).
-  - Option de comparaison en **régression linéaire arithmétique**.
-  - Indicateurs clés : **pente annuelle (CAGR)**, **cours théorique**, **écart en % et en σ (z-score)**, **$R^2$** et amplitude du canal ±1σ.
-  - Paramètres ajustables dans l'interface : série (`Close` ajusté splits vs `Adj Close` dividendes réinvestis) et pas d'échantillonnage (`1d`, `1wk`, `1mo`).
-- **Graphique interactif natif (Canvas HiDPI)** : zéro dépendance CDN, échelle logarithmique exacte, survol interactif avec info-bulle détaillée, mode clair/sombre automatique.
+Basée sur les deux vidéos méthodologiques de référence de Hiboo (Marie de Raismes & Guillaume Rouvier) :
+
+1. **Loi log-normale & échelle logarithmique** : régression par moindres carrés ordinaires (OLS) sur $y_i = \ln(P_i)$ en fonction du temps exact en années $t_i$, donnant une droite centrale $\hat{P}(t) = e^{\alpha + \beta t}$ (tracée en rouge) autour du cours (en bleu) avec une pente annuelle $\text{CAGR} = e^\beta - 1$.
+2. **Dividendes réinvestis par défaut (`Adj Close`)** : représente le rendement total réellement perçu par l'actionnaire, avec bascule instantanée vers le cours hors dividendes (`Close`, ajusté des splits).
+3. **Canaux $\pm 1\sigma$ / $\pm 2\sigma$ et volatilité Hiboo** :
+   - La volatilité affichée correspond à la taille d'un écart-type $e^{\sigma} - 1$ (repère marché moyen $\approx 28\text{–}30\ \%$ : ex. Air Liquide $\approx 10\ \%$, L'Oréal $\approx 15\text{–}19\ \%$, OPmobility $\approx 100\ \%$).
+   - **5 zones de la cloche log-normale** : Opportunité manifeste ($< -2\sigma$, $\approx 2{,}5\ \%$ du temps), En solde ($-2\sigma$ à $-1\sigma$), Zone normale ($-1\sigma$ à $+1\sigma$, $\approx 68\ \%$ du temps), Cher ($+1\sigma$ à $+2\sigma$) et Surévalué manifeste ($> +2\sigma$, $\approx 2{,}5\ \%$ du temps).
+4. **Horizons & test de stabilité** :
+   - Accès direct **10 ans**, **20 ans** (défaut), **Depuis 2003** (repère actions Hiboo), **Depuis 1992** (repère indices), **Max**, ainsi qu'une **période personnalisée début → fin** pour analyser chaque décennie.
+   - **Test automatique de stabilité 10 ans vs 20 ans** et rappel des **3 conditions de fiabilité Hiboo** (historique $\ge 20$ ans, pente portée par les bénéfices et non un effet PER, absence de rupture de modèle économique).
 
 ## Architecture
 
@@ -22,14 +24,14 @@ stock-regression/
 ├── backend/
 │   ├── main.py          # Serveur FastAPI + routes API + fichiers statiques
 │   ├── models.py        # Schémas Pydantic
-│   ├── regression.py    # Moteur mathématique (OLS log-linéaire / linéaire, ±1σ, ±2σ, CAGR, R²)
+│   ├── regression.py    # Moteur mathématique Hiboo (OLS log-normal, ±1σ/±2σ, volatilité, stabilité)
 │   └── market_data.py   # Client Yahoo Finance (yfinance) + cache mémoire TTL
 ├── frontend/
 │   ├── index.html       # Interface HTML5 sémantique
 │   ├── css/styles.css   # Design system responsive (clair/sombre)
 │   └── js/
-│       ├── chart.js     # Graphique Canvas HiDPI (log & linéaire)
-│       └── app.js       # Contrôleur UI & autocomplétion
+│       ├── chart.js     # Graphique Canvas HiDPI (bleu/rouge Hiboo, log & linéaire)
+│       └── app.js       # Contrôleur UI, autocomplétion et diagnostics
 ├── tests/               # Tests unitaires mathématiques et tests API
 ├── Dockerfile           # Image Docker de production
 └── docker-compose.yml   # Orchestration prête pour VPS
@@ -58,9 +60,9 @@ docker compose up -d --build
 ## Endpoints API
 
 - `GET /api/health` — Vérification de santé du service
-- `GET /api/stocks/popular` — Liste des valeurs populaires (PEA / EU / US / Indices)
+- `GET /api/stocks/popular` — Valeurs populaires (dont L'Oréal `OR.PA`, Air Liquide `AI.PA`, Dassault Aviation `AM.PA`, OPmobility `OPM.PA`…)
 - `GET /api/stocks/search?q=loreal` — Autocomplétion de tickers
-- `GET /api/stocks/{symbol}/regression?horizon=10y&mode=log&price_type=close&interval=1wk&ddof=2` — Calcul complet de la droite de régression, des canaux ±1σ / ±2σ et de la comparaison 5/10/20 ans
+- `GET /api/stocks/{symbol}/regression?horizon=20y&price_type=adj_close&mode=log&interval=1wk` — Calcul complet de la droite de régression, des canaux $\pm 1\sigma$ / $\pm 2\sigma$, de la stabilité 10A/20A et du tableau multi-horizons (supporte aussi `horizon=custom&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD`)
 
 ## Tests
 

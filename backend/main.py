@@ -1,9 +1,9 @@
-"""FastAPI application serving the stock regression API and static frontend."""
+"""FastAPI application serving the Hiboo-style stock regression API and static frontend."""
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
-from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,24 +13,25 @@ from fastapi.staticfiles import StaticFiles
 from backend.market_data import MarketDataError, MarketDataService, POPULAR_STOCKS
 from backend.models import (
     HorizonComparison,
+    HorizonType,
     IntervalType,
     PriceType,
     RegressionMode,
     StockRegressionResponse,
     StockSearchResponse,
 )
-from backend.regression import compute_regression
+from backend.regression import PriceObservation, compute_regression, evaluate_stability
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 
 app = FastAPI(
-    title="Stock Regression — Analyse de droite de régression long terme",
+    title="Stock Regression — Méthode Hiboo (10 ans / 20 ans)",
     description=(
-        "API et interface web de calcul de droite de régression long terme "
-        "(10 ans / 20 ans) inspirée de la méthode Hiboo."
+        "API et interface web de calcul de droite de régression log-normale long terme "
+        "(10 ans, 20 ans, depuis 2003, depuis 1992 ou période libre) fidèle à la méthodologie Hiboo."
     ),
-    version="0.1.0",
+    version="0.2.0",
 )
 
 app.add_middleware(
@@ -42,13 +43,37 @@ app.add_middleware(
 
 market_service = MarketDataService()
 
-HORIZON_MAP: dict[str, int | None] = {
-    "5y": 5,
-    "10y": 10,
-    "15y": 15,
-    "20y": 20,
-    "max": None,
-}
+HIBOO_2003_DATE = date(2003, 1, 1)
+HIBOO_1992_DATE = date(1992, 1, 1)
+
+
+def _slice_for_horizon(
+    full_series: list[PriceObservation],
+    horizon: HorizonType,
+    start_date: date | None,
+    end_date: date | None,
+) -> tuple[list[PriceObservation], int | None]:
+    if horizon == "custom":
+        if start_date and end_date and start_date >= end_date:
+            raise HTTPException(
+                status_code=422,
+                detail="La date de début doit être antérieure à la date de fin.",
+            )
+        sliced = market_service.slice_date_range(full_series, start_date, end_date)
+        return sliced, None
+    if horizon == "5y":
+        return market_service.slice_years(full_series, 5), 5
+    if horizon == "10y":
+        return market_service.slice_years(full_series, 10), 10
+    if horizon == "20y":
+        return market_service.slice_years(full_series, 20), 20
+    if horizon == "since_2003":
+        sliced = market_service.slice_date_range(full_series, HIBOO_2003_DATE, None)
+        return (sliced if len(sliced) >= 3 else list(full_series)), None
+    if horizon == "since_1992":
+        sliced = market_service.slice_date_range(full_series, HIBOO_1992_DATE, None)
+        return (sliced if len(sliced) >= 3 else list(full_series)), None
+    return list(full_series), None
 
 
 def build_methodology_notes(
@@ -57,18 +82,20 @@ def build_methodology_notes(
     interval: IntervalType,
     ddof: int,
 ) -> list[str]:
-    """Return transparent French notes documenting exact calculation choices for discussion."""
+    """Return transparent French notes aligned with the two Hiboo reference videos."""
     mode_note = (
-        "Régression log-linéaire (moindres carrés ordinaires sur ln(Cours) vs temps en années exactes) : "
-        "la pente donne directement le CAGR = exp(β) − 1 et les canaux ±1σ / ±2σ sont multiplicatifs exp(±k·σ)."
+        "Loi log-normale (méthode Hiboo) : régression OLS sur ln(Cours) vs temps exact en années, "
+        "pente annuelle CAGR = exp(β) − 1, volatilité Hiboo = exp(σ) − 1 et canaux multiplicatifs "
+        "±1σ (~68 % du temps) et ±2σ (~95 % du temps, queues à ~2,5 % chacune)."
         if mode == "log"
-        else "Régression linéaire arithmétique (moindres carrés ordinaires sur Cours vs temps en années) "
+        else "Mode comparaison : régression linéaire arithmétique (moindres carrés ordinaires sur le cours brut) "
         "avec bandes additives ±1σ / ±2σ."
     )
     price_note = (
-        "Série utilisée : Cours ajusté des splits et dividendes (Adj Close / rendement total)."
+        "Cours dividendes réinvestis (Adj Close / rendement total) — choix par défaut recommandé par Hiboo "
+        "afin de ne pas pénaliser les sociétés à fort dividende sur 10 à 20 ans."
         if price_type == "adj_close"
-        else "Série utilisée : Cours de clôture ajusté des splits uniquement (Close, hors réinvestissement des dividendes)."
+        else "Cours hors dividendes (Close ajusté des splits uniquement) — utile pour isoler l'évolution du cours nu."
     )
     interval_labels = {
         "1d": "journalier (1d)",
@@ -79,7 +106,8 @@ def build_methodology_notes(
         mode_note,
         price_note,
         f"Échantillonnage : {interval_labels[interval]}, écart-type des résidus calculé avec ddof={ddof} (N − {ddof}).",
-        "Paramètres ouverts à ajustement après discussion sur la méthodologie exacte Hiboo (dividendes, pas temporel, pondération, ddof).",
+        "Repères temporels Hiboo : ≥ 20 ans (ou depuis 2003, après la bulle internet et l'entrée de la Chine à l'OMC) pour les actions ; depuis 1992 pour les indices.",
+        "Règle d'or Hiboo : « La droite donne le cadre, les comptes la valident » (vérifier durée ≥ 20 ans, absence d'effet PER artificiel et absence de rupture de modèle économique).",
     ]
 
 
@@ -105,14 +133,22 @@ def search_stocks(
 @app.get("/api/stocks/{symbol}/regression", response_model=StockRegressionResponse)
 def get_stock_regression(
     symbol: str,
-    horizon: Literal["5y", "10y", "15y", "20y", "max"] = Query(
-        "10y", description="Horizon d'analyse (10y et 20y principaux, ou 5y, 15y, max)"
+    horizon: HorizonType = Query(
+        "20y",
+        description="Horizon : '10y', '20y' (défaut Hiboo), 'since_2003', 'since_1992', '5y', 'max', ou 'custom'",
+    ),
+    start_date: date | None = Query(
+        None, description="Date de début personnalisée (YYYY-MM-DD, utilisé avec horizon=custom)"
+    ),
+    end_date: date | None = Query(
+        None, description="Date de fin personnalisée (YYYY-MM-DD, utilisé avec horizon=custom)"
     ),
     mode: RegressionMode = Query(
-        "log", description="Type de régression : 'log' (style Hiboo) ou 'linear'"
+        "log", description="Modèle : 'log' (loi log-normale Hiboo) ou 'linear'"
     ),
     price_type: PriceType = Query(
-        "close", description="'close' (ajusté splits) ou 'adj_close' (splits + dividendes)"
+        "adj_close",
+        description="'adj_close' (dividendes réinvestis, défaut Hiboo) ou 'close' (hors dividendes)",
     ),
     interval: IntervalType = Query(
         "1wk", description="Fréquence d'échantillonnage : '1d', '1wk' ou '1mo'"
@@ -125,8 +161,10 @@ def get_stock_regression(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     full_series = market_service.select_price_series(history, price_type)
-    requested_years = HORIZON_MAP[horizon]
-    sliced = market_service.slice_years(full_series, requested_years)
+    min_avail = full_series[0].obs_date.isoformat()
+    max_avail = full_series[-1].obs_date.isoformat()
+
+    sliced, requested_years = _slice_for_horizon(full_series, horizon, start_date, end_date)
 
     try:
         metrics, series = compute_regression(
@@ -134,40 +172,88 @@ def get_stock_regression(
             mode=mode,
             price_type=price_type,
             interval=interval,
+            horizon=horizon,
             requested_years=requested_years,
+            min_available_date=min_avail,
+            max_available_date=max_avail,
             ddof=ddof,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # Always compute 10Y vs 20Y (and 5Y if available) comparisons from the same cached series
+    # Compute multi-horizon comparisons (10 ans, 20 ans, Depuis 2003, Depuis 1992)
     comparisons: list[HorizonComparison] = []
     full_span_years = (
         (full_series[-1].obs_date - full_series[0].obs_date).days / 365.25
         if len(full_series) >= 2
         else 0.0
     )
-    for cmp_years in (5, 10, 20):
-        # Include a comparison window if we have at least 75% of the requested span
-        if full_span_years < cmp_years * 0.75:
+
+    cagr_10y: float | None = None
+    cagr_20y: float | None = None
+    has_20y_history = full_span_years >= 18.0
+
+    comparison_specs: list[tuple[HorizonType, str, list[PriceObservation], int | None, bool]] = [
+        (
+            "10y",
+            "10 ans",
+            market_service.slice_years(full_series, 10),
+            10,
+            full_span_years >= 7.5,
+        ),
+        (
+            "20y",
+            "20 ans",
+            market_service.slice_years(full_series, 20),
+            20,
+            full_span_years >= 15.0,
+        ),
+        (
+            "since_2003",
+            "Depuis 2003 (Hiboo)",
+            market_service.slice_date_range(full_series, HIBOO_2003_DATE, None),
+            None,
+            full_series[0].obs_date <= date(2005, 1, 1),
+        ),
+        (
+            "since_1992",
+            "Depuis 1992 (Indices)",
+            market_service.slice_date_range(full_series, HIBOO_1992_DATE, None),
+            None,
+            full_series[0].obs_date <= date(1995, 1, 1),
+        ),
+    ]
+
+    for cmp_key, cmp_label, cmp_slice, cmp_req_years, eligible in comparison_specs:
+        if not eligible or len(cmp_slice) < 3:
             continue
-        cmp_slice = market_service.slice_years(full_series, cmp_years)
         try:
             cmp_metrics, _ = compute_regression(
                 cmp_slice,
                 mode=mode,
                 price_type=price_type,
                 interval=interval,
-                requested_years=cmp_years,
+                horizon=cmp_key,
+                requested_years=cmp_req_years,
+                min_available_date=min_avail,
+                max_available_date=max_avail,
                 ddof=ddof,
             )
         except ValueError:
             continue
+
+        if cmp_key == "10y":
+            cagr_10y = cmp_metrics.cagr_pct
+        elif cmp_key == "20y":
+            cagr_20y = cmp_metrics.cagr_pct
+
         comparisons.append(
             HorizonComparison(
-                years=cmp_years,
+                horizon_key=cmp_key,
+                label=cmp_label,
                 actual_years=cmp_metrics.actual_years,
                 cagr_pct=cmp_metrics.cagr_pct,
+                hiboo_volatility_pct=cmp_metrics.hiboo_volatility_pct,
                 r_squared=cmp_metrics.r_squared,
                 z_score=cmp_metrics.z_score,
                 deviation_pct=cmp_metrics.deviation_pct,
@@ -177,12 +263,19 @@ def get_stock_regression(
             )
         )
 
+    stability = evaluate_stability(
+        cagr_10y=cagr_10y,
+        cagr_20y=cagr_20y,
+        has_20y_history=has_20y_history,
+    )
+
     return StockRegressionResponse(
         symbol=history.symbol,
         name=history.name,
         exchange=history.exchange,
         currency=history.currency,
         metrics=metrics,
+        stability=stability,
         comparisons=comparisons,
         series=series,
         methodology_notes=build_methodology_notes(mode, price_type, interval, ddof),

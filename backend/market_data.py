@@ -32,6 +32,8 @@ POPULAR_STOCKS: list[StockSearchItem] = [
     StockSearchItem(symbol="EL.PA", name="EssilorLuxottica", exchange="Euronext Paris", currency="EUR", sector="Santé & Optique"),
     StockSearchItem(symbol="DSY.PA", name="Dassault Systèmes", exchange="Euronext Paris", currency="EUR", sector="Logiciels"),
     StockSearchItem(symbol="SAF.PA", name="Safran", exchange="Euronext Paris", currency="EUR", sector="Aéronautique"),
+    StockSearchItem(symbol="AM.PA", name="Dassault Aviation", exchange="Euronext Paris", currency="EUR", sector="Aéronautique & Défense"),
+    StockSearchItem(symbol="OPM.PA", name="OPmobility", exchange="Euronext Paris", currency="EUR", sector="Équipementier auto"),
     StockSearchItem(symbol="LR.PA", name="Legrand", exchange="Euronext Paris", currency="EUR", sector="Industrie"),
     StockSearchItem(symbol="TTE.PA", name="TotalEnergies", exchange="Euronext Paris", currency="EUR", sector="Énergie"),
     StockSearchItem(symbol="DG.PA", name="Vinci", exchange="Euronext Paris", currency="EUR", sector="Infrastructures"),
@@ -164,15 +166,33 @@ class MarketDataService:
         return fetched
 
     def _fetch_from_yahoo(self, symbol: str, interval: IntervalType) -> CachedHistory:
-        try:
-            ticker = yf.Ticker(symbol)
-            df = ticker.history(period="max", interval=interval, auto_adjust=False)
-        except Exception as exc:
-            raise MarketDataError(
-                f"Impossible de récupérer l'historique Yahoo Finance pour '{symbol}'."
-            ) from exc
+        ticker = yf.Ticker(symbol)
+        df = None
+        last_exc: Exception | None = None
+
+        # Some Yahoo Finance endpoints intermittently return empty for period1/period2
+        # (used by period="max" and start=...) on specific Euronext tickers; fall back
+        # to explicit range-based periods ("20y", "10y").
+        fetch_attempts = (
+            {"period": "max", "interval": interval, "auto_adjust": False},
+            {"start": "1990-01-01", "interval": interval, "auto_adjust": False},
+            {"period": "20y", "interval": interval, "auto_adjust": False},
+            {"period": "10y", "interval": interval, "auto_adjust": False},
+        )
+        for kwargs in fetch_attempts:
+            try:
+                candidate = ticker.history(**kwargs)
+                if candidate is not None and not candidate.empty:
+                    df = candidate
+                    break
+            except Exception as exc:
+                last_exc = exc
 
         if df is None or df.empty:
+            if last_exc is not None:
+                raise MarketDataError(
+                    f"Impossible de récupérer l'historique Yahoo Finance pour '{symbol}'."
+                ) from last_exc
             raise MarketDataError(
                 f"Aucune donnée boursière trouvée pour le symbole '{symbol}'. Vérifiez le ticker (ex: OR.PA pour L'Oréal, AAPL pour Apple)."
             )
@@ -254,6 +274,21 @@ class MarketDataService:
         cutoff_date = latest_date - timedelta(days=int(round(years * 365.25)))
         sliced = [obs for obs in series if obs.obs_date >= cutoff_date]
         return sliced if len(sliced) >= 3 else list(series)
+
+    @staticmethod
+    def slice_date_range(
+        series: list[PriceObservation],
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[PriceObservation]:
+        """Slice observations between optional inclusive start_date and end_date."""
+        sliced = [
+            obs
+            for obs in series
+            if (start_date is None or obs.obs_date >= start_date)
+            and (end_date is None or obs.obs_date <= end_date)
+        ]
+        return sliced
 
     @staticmethod
     def select_price_series(

@@ -1,7 +1,8 @@
 /**
- * Stock Regression — Frontend application controller.
- * Manages ticker autocomplete, horizon/model parameters, API calls, KPI formatting,
- * multi-horizon comparison table, and theme switching.
+ * Stock Regression — Frontend controller aligned with the Hiboo methodology.
+ * Supports 10Y / 20Y / Since 2003 / Since 1992 / Max / Custom date range,
+ * dividend-reinvested default (Adj Close), Hiboo volatility (1σ), 10Y vs 20Y
+ * stability diagnostics, and keyboard-accessible ticker search.
  */
 
 (() => {
@@ -9,9 +10,11 @@
 
   const state = {
     symbol: "OR.PA",
-    horizon: "10y",
+    horizon: "20y",
+    startDate: "",
+    endDate: "",
     mode: "log",
-    priceType: "close",
+    priceType: "adj_close",
     interval: "1wk",
     show2Sigma: true,
     searchResults: [],
@@ -19,7 +22,6 @@
     abortController: null,
   };
 
-  // DOM references
   const els = {
     form: document.getElementById("search-form"),
     input: document.getElementById("ticker-input"),
@@ -29,6 +31,9 @@
     priceButtons: document.querySelectorAll("[data-price-type]"),
     intervalButtons: document.querySelectorAll("[data-interval]"),
     quickChips: document.querySelectorAll(".chip[data-symbol]"),
+    customRangeForm: document.getElementById("custom-range-form"),
+    dateStart: document.getElementById("date-start"),
+    dateEnd: document.getElementById("date-end"),
     toggle2s: document.getElementById("toggle-2s"),
     legend2s: document.getElementById("legend-2s"),
     statusBanner: document.getElementById("status-banner"),
@@ -44,14 +49,18 @@
     metricDeviation: document.getElementById("metric-deviation"),
     metricZscore: document.getElementById("metric-zscore"),
     metricCagr: document.getElementById("metric-cagr"),
-    metricTotalReturn: document.getElementById("metric-total-return"),
-    metricR2: document.getElementById("metric-r2"),
-    metricSigmaBand: document.getElementById("metric-sigma-band"),
+    metricP2pCagr: document.getElementById("metric-p2p-cagr"),
+    metricVolatility: document.getElementById("metric-volatility"),
+    metricVolatilitySub: document.getElementById("metric-volatility-sub"),
     chartCanvas: document.getElementById("regression-chart"),
     chartLoading: document.getElementById("chart-loading"),
     chartTooltip: document.getElementById("chart-tooltip"),
     chartScaleNote: document.getElementById("chart-scale-note"),
-    chartCaption: document.getElementById("chart-caption"),
+    stabilityCard: document.getElementById("stability-card"),
+    stabilityPill: document.getElementById("stability-pill"),
+    stabilityTitle: document.getElementById("stability-title"),
+    stabilityDetail: document.getElementById("stability-detail"),
+    condHistory: document.getElementById("cond-history"),
     comparisonTbody: document.getElementById("comparison-tbody"),
     methodologyNotes: document.getElementById("methodology-notes"),
     themeToggle: document.getElementById("theme-toggle"),
@@ -60,7 +69,6 @@
 
   const chart = new window.StockRegressionChart(els.chartCanvas, els.chartTooltip);
 
-  // Number & currency formatters
   const fmtNum = (val, digits = 2) =>
     new Intl.NumberFormat("fr-FR", {
       minimumFractionDigits: digits,
@@ -97,19 +105,32 @@
     });
   };
 
-  // URL state sync
+  const STABILITY_PILL_LABELS = {
+    stable: "Stable",
+    accelerating: "Accélération",
+    slowing: "Ralentissement",
+    divergent: "Inflexion",
+    insufficient: "< 20 ans",
+  };
+
   function readUrlParams() {
     const params = new URLSearchParams(window.location.search);
     const sym = params.get("symbol");
     const horizon = params.get("horizon");
+    const startDate = params.get("start_date");
+    const endDate = params.get("end_date");
     const mode = params.get("mode");
     const priceType = params.get("price_type");
     const interval = params.get("interval");
 
     if (sym) state.symbol = sym.trim().toUpperCase();
-    if (["5y", "10y", "15y", "20y", "max"].includes(horizon)) state.horizon = horizon;
+    if (["5y", "10y", "20y", "since_2003", "since_1992", "max", "custom"].includes(horizon)) {
+      state.horizon = horizon;
+    }
+    if (startDate) state.startDate = startDate;
+    if (endDate) state.endDate = endDate;
     if (["log", "linear"].includes(mode)) state.mode = mode;
-    if (["close", "adj_close"].includes(priceType)) state.priceType = priceType;
+    if (["adj_close", "close"].includes(priceType)) state.priceType = priceType;
     if (["1d", "1wk", "1mo"].includes(interval)) state.interval = interval;
   }
 
@@ -117,11 +138,14 @@
     const params = new URLSearchParams();
     params.set("symbol", state.symbol);
     params.set("horizon", state.horizon);
+    if (state.horizon === "custom") {
+      if (state.startDate) params.set("start_date", state.startDate);
+      if (state.endDate) params.set("end_date", state.endDate);
+    }
     if (state.mode !== "log") params.set("mode", state.mode);
-    if (state.priceType !== "close") params.set("price_type", state.priceType);
+    if (state.priceType !== "adj_close") params.set("price_type", state.priceType);
     if (state.interval !== "1wk") params.set("interval", state.interval);
-    const nextUrl = `${window.location.pathname}?${params.toString()}`;
-    window.history.replaceState(null, "", nextUrl);
+    window.history.replaceState(null, "", `${window.location.pathname}?${params.toString()}`);
   }
 
   function syncControlStates() {
@@ -177,6 +201,10 @@
       price_type: state.priceType,
       interval: state.interval,
     });
+    if (state.horizon === "custom") {
+      if (state.startDate) params.set("start_date", state.startDate);
+      if (state.endDate) params.set("end_date", state.endDate);
+    }
 
     try {
       const response = await fetch(
@@ -197,15 +225,24 @@
   }
 
   function renderAnalysis(data) {
-    const { metrics, currency } = data;
-    document.title = `${data.name} (${data.symbol}) — Droite de régression ${state.horizon.toUpperCase()} | Stock Regression`;
+    const { metrics, stability, currency } = data;
+    document.title = `${data.name} (${data.symbol}) — Droite de régression | Stock Regression`;
 
     els.stockName.textContent = data.name;
     els.stockSymbol.textContent = data.symbol;
     els.stockMeta.textContent = [data.exchange, currency].filter(Boolean).join(" · ");
+    const divLabel = metrics.price_type === "adj_close" ? "dividendes réinvestis" : "hors dividendes";
     els.stockPeriod.textContent =
-      `Période analysée : ${fmtDateFr(metrics.start_date)} → ${fmtDateFr(metrics.end_date)} ` +
-      `(${fmtNum(metrics.actual_years, 1)} ans · ${metrics.observations} points)`;
+      `Période : ${fmtDateFr(metrics.start_date)} → ${fmtDateFr(metrics.end_date)} ` +
+      `(${fmtNum(metrics.actual_years, 1)} ans · ${metrics.observations} points · ${divLabel})`;
+
+    // Sync date inputs bounds & current window
+    els.dateStart.min = metrics.min_available_date;
+    els.dateStart.max = metrics.max_available_date;
+    els.dateEnd.min = metrics.min_available_date;
+    els.dateEnd.max = metrics.max_available_date;
+    els.dateStart.value = metrics.start_date;
+    els.dateEnd.value = metrics.end_date;
 
     els.valuationBadge.dataset.zone = metrics.valuation_code;
     els.valuationLabel.textContent = metrics.valuation_label;
@@ -215,35 +252,50 @@
 
     els.metricTheoretical.textContent = fmtCurrency(metrics.theoretical_price, currency);
 
-    els.metricDeviation.textContent = fmtSignedPct(metrics.deviation_pct, 1);
-    els.metricDeviation.classList.toggle("is-positive", metrics.z_score <= -0.75);
-    els.metricDeviation.classList.toggle("is-negative", metrics.z_score >= 0.75);
-    els.metricZscore.textContent = `Position : ${fmtSignedSigma(metrics.z_score)}`;
+    els.metricDeviation.textContent = `${fmtSignedPct(metrics.deviation_pct, 1)} · ${fmtSignedSigma(metrics.z_score)}`;
+    els.metricDeviation.classList.toggle("is-positive", metrics.z_score <= -1.0);
+    els.metricDeviation.classList.toggle("is-negative", metrics.z_score >= 1.0);
+    els.metricZscore.textContent = metrics.valuation_probability;
 
     els.metricCagr.textContent =
       metrics.cagr_pct !== null ? `${fmtSignedPct(metrics.cagr_pct, 1)} / an` : "N/A";
     els.metricCagr.classList.toggle("is-positive", (metrics.cagr_pct ?? 0) > 0);
     els.metricCagr.classList.toggle("is-negative", (metrics.cagr_pct ?? 0) < 0);
-    els.metricTotalReturn.textContent = `Perf. totale : ${fmtSignedPct(metrics.total_return_pct, 1)}`;
+    els.metricP2pCagr.textContent =
+      metrics.point_to_point_cagr_pct !== null
+        ? `Cours réel : ${fmtSignedPct(metrics.point_to_point_cagr_pct, 1)} / an`
+        : `Perf. totale : ${fmtSignedPct(metrics.total_return_pct, 1)}`;
 
-    els.metricR2.textContent = `R² = ${fmtNum(metrics.r_squared, 3)}`;
-    if (metrics.band_1s_up_pct !== null && metrics.band_1s_down_pct !== null) {
-      els.metricSigmaBand.textContent = `±1σ : ${fmtSignedPct(metrics.band_1s_up_pct, 0)} / ${fmtSignedPct(metrics.band_1s_down_pct, 0)}`;
+    if (metrics.hiboo_volatility_pct !== null) {
+      els.metricVolatility.textContent = `${fmtNum(metrics.hiboo_volatility_pct, 1)} %`;
+      els.metricVolatilitySub.textContent = `${metrics.volatility_label} · R² = ${fmtNum(metrics.r_squared, 3)}`;
     } else {
-      els.metricSigmaBand.textContent = `σ = ${fmtNum(metrics.sigma, 3)}`;
+      els.metricVolatility.textContent = `R² = ${fmtNum(metrics.r_squared, 3)}`;
+      els.metricVolatilitySub.textContent = `σ = ${fmtNum(metrics.sigma, 3)}`;
     }
 
     els.chartScaleNote.textContent =
       metrics.mode === "log"
-        ? "Échelle logarithmique · Régression log-linéaire (style Hiboo)"
+        ? "Échelle logarithmique · Loi log-normale (Hiboo)"
         : "Échelle arithmétique · Régression linéaire OLS";
 
     els.chartCanvas.setAttribute(
       "aria-label",
       `Droite de régression sur ${fmtNum(metrics.actual_years, 1)} ans pour ${data.name} (${data.symbol}) : ` +
         `cours actuel ${fmtCurrency(metrics.current_price, currency)}, droite centrale ${fmtCurrency(metrics.theoretical_price, currency)}, ` +
-        `écart ${fmtSignedPct(metrics.deviation_pct, 1)} (${fmtSignedSigma(metrics.z_score)}).`
+        `pente ${fmtSignedPct(metrics.cagr_pct, 1)} par an, écart ${fmtSignedPct(metrics.deviation_pct, 1)} (${fmtSignedSigma(metrics.z_score)}).`
     );
+
+    // Hiboo stability & 3 conditions card
+    els.stabilityCard.dataset.status = stability.status;
+    els.stabilityPill.textContent = STABILITY_PILL_LABELS[stability.status] || stability.status;
+    els.stabilityTitle.textContent = stability.title;
+    els.stabilityDetail.textContent = stability.detail;
+
+    const historyOk = metrics.actual_years >= 19.5;
+    els.condHistory.classList.toggle("is-ok", historyOk);
+    els.condHistory.classList.toggle("is-warn", !historyOk);
+    els.condHistory.querySelector(".cond-mark").textContent = historyOk ? "✓" : "!";
 
     chart.setData(data, { show2Sigma: state.show2Sigma });
     renderComparisons(data.comparisons, currency);
@@ -253,23 +305,22 @@
   function renderComparisons(comparisons, currency) {
     if (!comparisons || comparisons.length === 0) {
       els.comparisonTbody.innerHTML =
-        '<tr><td colspan="7" class="table-empty">Historique trop court pour comparer 5, 10 et 20 ans.</td></tr>';
+        '<tr><td colspan="8" class="table-empty">Historique trop court pour comparer 10 ans et 20 ans.</td></tr>';
       return;
     }
 
     els.comparisonTbody.innerHTML = "";
     for (const row of comparisons) {
       const tr = document.createElement("tr");
-      const horizonKey = `${row.years}y`;
-      if (state.horizon === horizonKey) {
+      if (state.horizon === row.horizon_key) {
         tr.classList.add("is-current-horizon");
       }
       tr.tabIndex = 0;
-      tr.dataset.rowHorizon = horizonKey;
 
       tr.innerHTML = `
-        <td><strong>${row.years} ans</strong> <span class="stock-meta">(${fmtNum(row.actual_years, 1)} a)</span></td>
+        <td><strong>${row.label}</strong> <span class="stock-meta">(${fmtNum(row.actual_years, 1)} a)</span></td>
         <td class="mono">${row.cagr_pct !== null ? `${fmtSignedPct(row.cagr_pct, 1)} / an` : "—"}</td>
+        <td class="mono">${row.hiboo_volatility_pct !== null ? `${fmtNum(row.hiboo_volatility_pct, 1)} %` : "—"}</td>
         <td class="mono">${fmtNum(row.r_squared, 3)}</td>
         <td class="mono">${fmtCurrency(row.theoretical_price, currency)}</td>
         <td class="mono">${fmtSignedPct(row.deviation_pct, 1)}</td>
@@ -278,7 +329,9 @@
       `;
 
       const selectHorizon = () => {
-        state.horizon = horizonKey;
+        state.horizon = row.horizon_key;
+        state.startDate = "";
+        state.endDate = "";
         loadRegression();
       };
       tr.addEventListener("click", selectHorizon);
@@ -379,6 +432,12 @@
 
   function selectTicker(symbol, displayName = "") {
     state.symbol = symbol.trim().toUpperCase();
+    // Keep preset horizon when switching tickers; reset custom range back to 20y
+    if (state.horizon === "custom") {
+      state.horizon = "20y";
+      state.startDate = "";
+      state.endDate = "";
+    }
     els.input.value = displayName ? `${state.symbol} — ${displayName}` : state.symbol;
     closeDropdown();
     loadRegression();
@@ -391,7 +450,7 @@
       const payload = await resp.json();
       renderDropdown(payload.results || []);
     } catch {
-      // Ignore transient autocomplete network errors
+      // Ignore transient network errors
     }
   }
 
@@ -434,7 +493,6 @@
     e.preventDefault();
     const raw = els.input.value.trim();
     if (!raw) return;
-    // Extract ticker if formatted as "OR.PA — L'Oréal"
     const symbolToken = raw.split("—")[0].trim();
     if (state.searchResults.length > 0 && !/^[A-Za-z0-9^.=_-]+$/.test(symbolToken)) {
       selectTicker(state.searchResults[0].symbol, state.searchResults[0].name);
@@ -443,12 +501,22 @@
     }
   });
 
-  // Control listeners
   els.horizonButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
       state.horizon = btn.dataset.horizon;
+      state.startDate = "";
+      state.endDate = "";
       loadRegression();
     });
+  });
+
+  els.customRangeForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!els.dateStart.value && !els.dateEnd.value) return;
+    state.horizon = "custom";
+    state.startDate = els.dateStart.value;
+    state.endDate = els.dateEnd.value;
+    loadRegression();
   });
 
   els.modeButtons.forEach((btn) => {
@@ -485,7 +553,7 @@
     chart.setShow2Sigma(state.show2Sigma);
   });
 
-  // Theme toggle (cycles auto -> dark -> light)
+  // Theme toggle (auto -> dark -> light)
   const THEME_STORAGE_KEY = "stock-regression-theme";
   const themeOrder = ["auto", "dark", "light"];
   const themeLabels = { auto: "Thème auto", dark: "Thème sombre", light: "Thème clair" };
@@ -512,7 +580,6 @@
     applyTheme(next);
   });
 
-  // Bootstrap initial load
   readUrlParams();
   loadRegression();
 })();

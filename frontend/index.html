@@ -6,9 +6,9 @@
   <meta name="color-scheme" content="light dark">
   <meta
     name="description"
-    content="Analysez la droite de régression long terme (10 ans et 20 ans) des actions en bourse avec canaux d'écarts-types ±1σ et ±2σ, pente CAGR et R²."
+    content="Analysez la droite de régression boursière long terme (10 ans, 20 ans, depuis 2003) selon la méthode Hiboo : loi log-normale, dividendes réinvestis, canaux ±1σ et ±2σ, pente CAGR et stabilité."
   >
-  <title>Stock Regression — Droite de régression boursière 10 ans &amp; 20 ans</title>
+  <title>Stock Regression — Droite de régression boursière (Méthode Hiboo)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
@@ -25,15 +25,15 @@
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-            <path d="M3 18.5L21 5.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-            <path d="M3 13.5L21 0.5" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2.5 2.5" opacity="0.5"/>
-            <path d="M3 23.5L21 10.5" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2.5 2.5" opacity="0.5"/>
-            <path d="M3 17L7.5 14L11 15.5L15.5 8.5L18.5 10L21 6.5" stroke="var(--accent-strong)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M3 18.5L21 5.5" stroke="var(--reg-line)" stroke-width="2.1" stroke-linecap="round"/>
+            <path d="M3 13.5L21 0.5" stroke="var(--band-1s)" stroke-width="1.2" stroke-dasharray="2.5 2.5" opacity="0.75"/>
+            <path d="M3 23.5L21 10.5" stroke="var(--band-1s)" stroke-width="1.2" stroke-dasharray="2.5 2.5" opacity="0.75"/>
+            <path d="M3 17L7.5 14L11 15.5L15.5 8.5L18.5 10L21 6.5" stroke="var(--price-line)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </span>
         <div>
           <p class="brand-title">Stock Regression</p>
-          <p class="brand-subtitle">Droite de régression &amp; canaux d'écarts-types (10 ans / 20 ans)</p>
+          <p class="brand-subtitle">Droite de régression log-normale · Méthode Hiboo (10 ans / 20 ans)</p>
         </div>
       </div>
 
@@ -69,7 +69,7 @@
                 type="search"
                 id="ticker-input"
                 name="symbol"
-                placeholder="Rechercher une action (ex : L'Oréal, OR.PA, Air Liquide, MSFT, AAPL)..."
+                placeholder="Rechercher une action (ex : L'Oréal, Air Liquide, Dassault, OPmobility, MSFT)..."
                 role="combobox"
                 aria-expanded="false"
                 aria-controls="search-listbox"
@@ -84,57 +84,65 @@
         </search>
 
         <div class="horizon-group" role="group" aria-label="Horizon historique">
-          <button type="button" class="seg-btn" data-horizon="5y" aria-pressed="false">5 ans</button>
-          <button type="button" class="seg-btn is-primary-horizon is-active" data-horizon="10y" aria-pressed="true">10 ans</button>
-          <button type="button" class="seg-btn" data-horizon="15y" aria-pressed="false">15 ans</button>
-          <button type="button" class="seg-btn is-primary-horizon" data-horizon="20y" aria-pressed="false">20 ans</button>
+          <button type="button" class="seg-btn is-primary-horizon" data-horizon="10y" aria-pressed="false">10 ans</button>
+          <button type="button" class="seg-btn is-primary-horizon is-active" data-horizon="20y" aria-pressed="true">20 ans</button>
+          <button type="button" class="seg-btn" data-horizon="since_2003" aria-pressed="false">Depuis 2003</button>
+          <button type="button" class="seg-btn" data-horizon="since_1992" aria-pressed="false">Depuis 1992</button>
           <button type="button" class="seg-btn" data-horizon="max" aria-pressed="false">Max</button>
         </div>
       </div>
 
-      <div class="quick-picks" aria-label="Actions populaires">
+      <div class="quick-picks" aria-label="Exemples cités dans les vidéos Hiboo et valeurs populaires">
         <span class="quick-label">Exemples :</span>
         <div id="quick-picks-list" class="quick-picks-list">
           <button type="button" class="chip" data-symbol="OR.PA">OR.PA · L'Oréal</button>
           <button type="button" class="chip" data-symbol="AI.PA">AI.PA · Air Liquide</button>
+          <button type="button" class="chip" data-symbol="AM.PA">AM.PA · Dassault Aviation</button>
+          <button type="button" class="chip" data-symbol="OPM.PA">OPM.PA · OPmobility</button>
           <button type="button" class="chip" data-symbol="MC.PA">MC.PA · LVMH</button>
           <button type="button" class="chip" data-symbol="RMS.PA">RMS.PA · Hermès</button>
-          <button type="button" class="chip" data-symbol="ASML.AS">ASML.AS · ASML</button>
           <button type="button" class="chip" data-symbol="MSFT">MSFT · Microsoft</button>
-          <button type="button" class="chip" data-symbol="AAPL">AAPL · Apple</button>
           <button type="button" class="chip" data-symbol="^GSPC">^GSPC · S&amp;P 500</button>
         </div>
       </div>
 
       <div class="params-row" aria-label="Options de calcul de la régression">
         <div class="param-control">
-          <span class="param-label">Modèle</span>
-          <div class="mini-seg" role="group" aria-label="Modèle de régression">
+          <span class="param-label">Dividendes</span>
+          <div class="mini-seg" role="group" aria-label="Intégration des dividendes">
+            <button type="button" class="mini-btn is-active" data-price-type="adj_close" aria-pressed="true">Réinvestis (Hiboo)</button>
+            <button type="button" class="mini-btn" data-price-type="close" aria-pressed="false">Hors dividendes</button>
+          </div>
+        </div>
+
+        <div class="param-control">
+          <span class="param-label">Échelle</span>
+          <div class="mini-seg" role="group" aria-label="Modèle et échelle">
             <button type="button" class="mini-btn is-active" data-mode="log" aria-pressed="true">Log (Hiboo)</button>
             <button type="button" class="mini-btn" data-mode="linear" aria-pressed="false">Linéaire</button>
           </div>
         </div>
 
         <div class="param-control">
-          <span class="param-label">Série</span>
-          <div class="mini-seg" role="group" aria-label="Type de prix">
-            <button type="button" class="mini-btn is-active" data-price-type="close" aria-pressed="true">Cours (splits)</button>
-            <button type="button" class="mini-btn" data-price-type="adj_close" aria-pressed="false">Div. réinvestis</button>
-          </div>
-        </div>
-
-        <div class="param-control">
           <span class="param-label">Pas</span>
-          <div class="mini-seg" role="group" aria-label="Fréquence des données">
+          <div class="mini-seg" role="group" aria-label="Fréquence des points">
             <button type="button" class="mini-btn" data-interval="1d" aria-pressed="false">Jour</button>
             <button type="button" class="mini-btn is-active" data-interval="1wk" aria-pressed="true">Semaine</button>
             <button type="button" class="mini-btn" data-interval="1mo" aria-pressed="false">Mois</button>
           </div>
         </div>
 
+        <form id="custom-range-form" class="date-range-control" aria-label="Période personnalisée">
+          <label for="date-start" class="param-label">Période</label>
+          <input type="date" id="date-start" class="date-input" aria-label="Date de début">
+          <span class="date-sep" aria-hidden="true">→</span>
+          <input type="date" id="date-end" class="date-input" aria-label="Date de fin">
+          <button type="submit" class="mini-apply">Appliquer</button>
+        </form>
+
         <label class="checkbox-control">
           <input type="checkbox" id="toggle-2s" checked>
-          <span>Afficher ±2σ</span>
+          <span>±2σ</span>
         </label>
       </div>
     </section>
@@ -150,13 +158,13 @@
         </div>
         <p id="stock-period" class="stock-period"></p>
       </div>
-      <div id="valuation-badge" class="valuation-badge" data-zone="fair">
+      <div id="valuation-badge" class="valuation-badge" data-zone="normal">
         <span class="zone-indicator" aria-hidden="true">●</span>
         <span id="valuation-label">—</span>
       </div>
     </section>
 
-    <section class="metrics-strip" aria-label="Indicateurs clés de la régression">
+    <section class="metrics-strip" aria-label="Indicateurs clés de la régression Hiboo">
       <article class="metric-cell">
         <h2 class="metric-label">Cours actuel</h2>
         <p id="metric-price" class="metric-value mono">—</p>
@@ -165,22 +173,22 @@
       <article class="metric-cell">
         <h2 class="metric-label">Droite centrale</h2>
         <p id="metric-theoretical" class="metric-value mono">—</p>
-        <p id="metric-theoretical-sub" class="metric-sub">Cours théorique au jour J</p>
+        <p id="metric-theoretical-sub" class="metric-sub">Tendance de fond au jour J</p>
       </article>
       <article class="metric-cell">
-        <h2 class="metric-label">Écart à la droite</h2>
+        <h2 class="metric-label">Écart &amp; Position (σ)</h2>
         <p id="metric-deviation" class="metric-value mono">—</p>
         <p id="metric-zscore" class="metric-sub mono">—</p>
       </article>
       <article class="metric-cell">
         <h2 class="metric-label">Pente annuelle (CAGR)</h2>
         <p id="metric-cagr" class="metric-value mono">—</p>
-        <p id="metric-total-return" class="metric-sub mono">—</p>
+        <p id="metric-p2p-cagr" class="metric-sub mono">—</p>
       </article>
       <article class="metric-cell">
-        <h2 class="metric-label">Corrélation (R²) &amp; σ</h2>
-        <p id="metric-r2" class="metric-value mono">—</p>
-        <p id="metric-sigma-band" class="metric-sub mono">—</p>
+        <h2 class="metric-label">Volatilité (1σ) &amp; R²</h2>
+        <p id="metric-volatility" class="metric-value mono">—</p>
+        <p id="metric-volatility-sub" class="metric-sub">—</p>
       </article>
     </section>
 
@@ -188,11 +196,11 @@
       <div class="chart-topbar">
         <div class="chart-legend" aria-label="Légende du graphique">
           <span class="legend-item"><span class="swatch swatch-price" aria-hidden="true"></span>Cours</span>
-          <span class="legend-item"><span class="swatch swatch-reg" aria-hidden="true"></span>Droite centrale</span>
-          <span class="legend-item"><span class="swatch swatch-1s" aria-hidden="true"></span>Canal ±1σ</span>
-          <span class="legend-item" id="legend-2s"><span class="swatch swatch-2s" aria-hidden="true"></span>Canal ±2σ</span>
+          <span class="legend-item"><span class="swatch swatch-reg" aria-hidden="true"></span>Droite de régression</span>
+          <span class="legend-item"><span class="swatch swatch-1s" aria-hidden="true"></span>±1σ (~68 %)</span>
+          <span class="legend-item" id="legend-2s"><span class="swatch swatch-2s" aria-hidden="true"></span>±2σ (~95 %)</span>
         </div>
-        <p id="chart-scale-note" class="chart-scale-note">Échelle logarithmique</p>
+        <p id="chart-scale-note" class="chart-scale-note">Échelle logarithmique · Loi log-normale (Hiboo)</p>
       </div>
 
       <div class="chart-stage" id="chart-stage">
@@ -209,13 +217,45 @@
       </div>
 
       <figcaption id="chart-caption" class="chart-caption">
-        Survolez le graphique pour inspecter la date, le cours, la valeur de la droite centrale et l'écart en écarts-types (σ).
+        Survolez le graphique pour inspecter la date, le cours, la valeur de la droite rouge centrale et l'écart en écarts-types (σ).
       </figcaption>
     </figure>
 
+    <section class="diagnostics-grid" aria-label="Vérifications de fiabilité Hiboo">
+      <article class="diagnostic-card" id="stability-card" data-status="insufficient">
+        <div class="diagnostic-head">
+          <h2>Test de stabilité : 10 ans vs 20 ans</h2>
+          <span id="stability-pill" class="stability-pill">—</span>
+        </div>
+        <p id="stability-title" class="diagnostic-lead">—</p>
+        <p id="stability-detail" class="diagnostic-text">—</p>
+      </article>
+
+      <article class="diagnostic-card">
+        <div class="diagnostic-head">
+          <h2>Les 3 conditions de fiabilité Hiboo</h2>
+          <span class="stability-pill is-neutral">Règle d'or</span>
+        </div>
+        <ol class="conditions-list">
+          <li id="cond-history">
+            <span class="cond-mark" aria-hidden="true">•</span>
+            <span><strong>Historique ≥ 20 ans</strong> pour traverser plusieurs cycles et diluer les variations de PER.</span>
+          </li>
+          <li>
+            <span class="cond-mark" aria-hidden="true">•</span>
+            <span><strong>Pente portée par les bénéfices</strong> (Cours = BPA × PER) : vérifier qu'elle ne repose pas sur un gonflement temporaire du PER.</span>
+          </li>
+          <li>
+            <span class="cond-mark" aria-hidden="true">•</span>
+            <span><strong>Absence de rupture de modèle</strong> : « La droite donne le cadre, les comptes la valident ».</span>
+          </li>
+        </ol>
+      </article>
+    </section>
+
     <section class="comparison-section" aria-labelledby="comparison-heading">
       <div class="section-head">
-        <h2 id="comparison-heading">Comparaison multi-horizons (5 ans / 10 ans / 20 ans)</h2>
+        <h2 id="comparison-heading">Comparaison multi-horizons (10 ans, 20 ans, depuis 2003 / 1992)</h2>
         <p class="section-hint">Cliquez sur une ligne pour basculer le graphique sur cet horizon.</p>
       </div>
       <div class="table-scroll">
@@ -224,41 +264,42 @@
             <tr>
               <th scope="col">Horizon</th>
               <th scope="col">Pente (CAGR)</th>
+              <th scope="col">Volatilité (1σ)</th>
               <th scope="col">R²</th>
               <th scope="col">Droite centrale</th>
               <th scope="col">Écart (%)</th>
               <th scope="col">Position (σ)</th>
-              <th scope="col">Zone</th>
+              <th scope="col">Zone Hiboo</th>
             </tr>
           </thead>
           <tbody id="comparison-tbody">
             <tr>
-              <td colspan="7" class="table-empty">En attente de données...</td>
+              <td colspan="8" class="table-empty">En attente de données...</td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
 
-    <section class="methodology-section" aria-label="Méthodologie mathématique">
+    <section class="methodology-section" aria-label="Méthodologie mathématique Hiboo">
       <details id="methodology-details">
-        <summary>Méthodologie de calcul (base style Hiboo — ajustable)</summary>
+        <summary>Méthodologie Hiboo détaillée (loi log-normale, volatilité 1σ et repères)</summary>
         <div class="methodology-body">
           <div class="formula-grid">
             <div class="formula-item">
-              <h3>1. Modèle log-linéaire (par défaut)</h3>
+              <h3>1. Loi log-normale &amp; droite centrale</h3>
               <p>
-                On applique une régression linéaire par moindres carrés ordinaires sur le logarithme du cours
-                <code>y(t) = ln(P(t))</code> en fonction du temps exact en années <code>t</code> :
-                <code>ŷ(t) = α + β·t</code>, d'où la courbe centrale <code>P̂(t) = exp(α + β·t)</code>.
+                Les cours (dividendes réinvestis par défaut) sont projetés en échelle logarithmique via une régression
+                par moindres carrés ordinaires sur <code>y(t) = ln(P(t))</code> :
+                <code>P̂(t) = exp(α + β·t)</code>, avec une pente annualisée <code>CAGR = exp(β) − 1</code>.
               </p>
             </div>
             <div class="formula-item">
-              <h3>2. Pente annuelle (CAGR) &amp; canaux ±1σ / ±2σ</h3>
+              <h3>2. Canaux ±1σ / ±2σ &amp; volatilité Hiboo</h3>
               <p>
-                La croissance annuelle composée de tendance vaut <code>CAGR = exp(β) − 1</code>.
-                L'écart-type <code>σ</code> est calculé sur les résidus logarithmiques <code>rᵢ = ln(Pᵢ) − ŷᵢ</code>,
-                produisant des bornes multiplicatives <code>P̂(t)·exp(±k·σ)</code> parfaitement parallèles en échelle logarithmique.
+                L'écart-type des résidus log <code>σ</code> définit la volatilité affichée <code>exp(σ) − 1</code>
+                (moyenne marché ≈ 28–30 %) et les couloirs parallèles : ~68 % du temps dans <code>[−1σ ; +1σ]</code>,
+                ~95 % dans <code>[−2σ ; +2σ]</code> et ~2,5 % au-delà de chaque extrême (1 fois sur 40).
               </p>
             </div>
           </div>
@@ -270,7 +311,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <p>Données historiques fournies via Yahoo Finance. Outil d'analyse statistique uniquement — ne constitue pas un conseil en investissement.</p>
+      <p>Données historiques Yahoo Finance. Outil statistique inspiré de la méthode Hiboo — ne constitue pas un conseil en investissement.</p>
       <p class="mono">Stock Regression · FastAPI + Vanilla JS</p>
     </div>
   </footer>
