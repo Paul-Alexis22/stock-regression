@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from collections import OrderedDict, deque
-from typing import Callable
+from collections.abc import Callable, Mapping
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
@@ -57,6 +57,31 @@ def parse_cors_origins(raw: str | None = None) -> list[str]:
         if cleaned and cleaned != "*":
             origins.append(cleaned)
     return origins
+
+
+def extract_client_ip(
+    headers: Mapping[str, str],
+    client_host: str | None,
+    *,
+    trust_proxy_headers: bool = False,
+) -> str:
+    """Resolve client IP safely behind a single trusted reverse proxy (Nginx/Caddy).
+
+    Prefers ``X-Real-IP`` (overwritten by the reverse proxy from ``$remote_addr``),
+    then falls back to the rightmost entry in ``X-Forwarded-For`` (appended by the
+    reverse proxy) rather than the leftmost client-spoofable entry.
+    """
+    if trust_proxy_headers:
+        lowered = {key.lower(): value for key, value in headers.items()}
+        real_ip = lowered.get("x-real-ip", "").strip()
+        if real_ip:
+            return real_ip
+        forwarded = lowered.get("x-forwarded-for", "")
+        if forwarded:
+            hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+            if hops:
+                return hops[-1]
+    return client_host or "unknown"
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -157,15 +182,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self._trust_proxy_headers = trust_proxy_headers
 
     def _client_ip(self, request: Request) -> str:
-        if self._trust_proxy_headers:
-            forwarded = request.headers.get("x-forwarded-for")
-            if forwarded:
-                first_hop = forwarded.split(",")[0].strip()
-                if first_hop:
-                    return first_hop
-        if request.client and request.client.host:
-            return request.client.host
-        return "unknown"
+        client_host = request.client.host if request.client else None
+        return extract_client_ip(
+            request.headers,
+            client_host,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         path = request.url.path

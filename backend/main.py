@@ -44,7 +44,7 @@ app = FastAPI(
         "API et interface web de calcul de droite de régression log-normale long terme "
         "(10 ans, 20 ans, depuis 2003, depuis 1992 ou période libre) fidèle à la méthodologie Hiboo."
     ),
-    version="0.2.0",
+    version="0.2.1",
     docs_url="/docs" if ENABLE_DOCS else None,
     redoc_url="/redoc" if ENABLE_DOCS else None,
     openapi_url="/openapi.json" if ENABLE_DOCS else None,
