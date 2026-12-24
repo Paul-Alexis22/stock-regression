@@ -1,3 +1,23 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "unit: fast isolated unit tests (no network)",
+    "integration: end-to-end FastAPI HTTP integration tests",
+    "security: security headers, input sanitization, rate limiting, and static XSS checks",
+]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 105
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "S", "B"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Query", "fastapi.Depends"]

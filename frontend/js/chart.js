@@ -497,14 +497,43 @@ class StockRegressionChart {
     const signDev = pt.deviation_pct >= 0 ? "+" : "";
     const signZ = pt.z_score >= 0 ? "+" : "";
 
-    this.tooltipEl.innerHTML = `
-      <div class="tooltip-date">${dateLabel}</div>
-      <div class="tooltip-row"><span>Cours</span><strong>${this._formatPrice(pt.price, currency)}</strong></div>
-      <div class="tooltip-row"><span>Droite centrale</span><strong>${this._formatPrice(pt.regression, currency)}</strong></div>
-      <div class="tooltip-row"><span>Écart</span><strong>${signDev}${pt.deviation_pct.toFixed(1).replace(".", ",")} % (${signZ}${pt.z_score.toFixed(2).replace(".", ",")} σ)</strong></div>
-      <div class="tooltip-row"><span>Canal ±1σ</span><strong>${this._formatCompactPrice(pt.lower_1s)} – ${this._formatCompactPrice(pt.upper_1s)}</strong></div>
-      ${this.show2Sigma ? `<div class="tooltip-row"><span>Canal ±2σ</span><strong>${this._formatCompactPrice(pt.lower_2s)} – ${this._formatCompactPrice(pt.upper_2s)}</strong></div>` : ""}
-    `;
+    const rows = [
+      ["Cours", this._formatPrice(pt.price, currency)],
+      ["Droite centrale", this._formatPrice(pt.regression, currency)],
+      [
+        "Écart",
+        `${signDev}${pt.deviation_pct.toFixed(1).replace(".", ",")} % (${signZ}${pt.z_score.toFixed(2).replace(".", ",")} σ)`,
+      ],
+      [
+        "Canal ±1σ",
+        `${this._formatCompactPrice(pt.lower_1s)} – ${this._formatCompactPrice(pt.upper_1s)}`,
+      ],
+    ];
+    if (this.show2Sigma) {
+      rows.push([
+        "Canal ±2σ",
+        `${this._formatCompactPrice(pt.lower_2s)} – ${this._formatCompactPrice(pt.upper_2s)}`,
+      ]);
+    }
+
+    const fragment = document.createDocumentFragment();
+    const header = document.createElement("div");
+    header.className = "tooltip-date";
+    header.textContent = dateLabel;
+    fragment.appendChild(header);
+
+    for (const [label, value] of rows) {
+      const rowEl = document.createElement("div");
+      rowEl.className = "tooltip-row";
+      const span = document.createElement("span");
+      span.textContent = label;
+      const strong = document.createElement("strong");
+      strong.textContent = value;
+      rowEl.append(span, strong);
+      fragment.appendChild(rowEl);
+    }
+
+    this.tooltipEl.replaceChildren(fragment);
     this.tooltipEl.hidden = false;
 
     const stageRect = this.canvas.parentElement.getBoundingClientRect();

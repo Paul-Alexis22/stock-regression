@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -19,6 +20,7 @@ from backend.regression import PriceObservation
 logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "1800"))
+CACHE_MAX_SIZE = int(os.getenv("CACHE_MAX_SIZE", "256"))
 
 SYMBOL_PATTERN = re.compile(r"^[A-Za-z0-9^.=_-]{1,20}$")
 
@@ -76,12 +78,21 @@ class MarketDataError(Exception):
 
 
 class MarketDataService:
-    """Thread-safe Yahoo Finance client with in-memory TTL cache."""
+    """Thread-safe Yahoo Finance client with bounded in-memory LRU + TTL cache."""
 
-    def __init__(self, ttl_seconds: int = CACHE_TTL_SECONDS) -> None:
+    def __init__(
+        self,
+        ttl_seconds: int = CACHE_TTL_SECONDS,
+        max_size: int = CACHE_MAX_SIZE,
+    ) -> None:
         self._ttl = ttl_seconds
-        self._cache: dict[tuple[str, str], CachedHistory] = {}
+        self._max_size = max(1, max_size)
+        self._cache: OrderedDict[tuple[str, str], CachedHistory] = OrderedDict()
         self._lock = threading.Lock()
+
+    def clear_cache(self) -> None:
+        with self._lock:
+            self._cache.clear()
 
     @staticmethod
     def normalize_symbol(raw_symbol: str) -> str:
@@ -119,7 +130,7 @@ class MarketDataService:
                 quotes = getattr(search_obj, "quotes", None) or []
                 for quote in quotes:
                     symbol = str(quote.get("symbol") or "").upper()
-                    if not symbol or symbol in seen:
+                    if not symbol or symbol in seen or not SYMBOL_PATTERN.match(symbol):
                         continue
                     quote_type = str(quote.get("quoteType") or "").upper()
                     if quote_type and quote_type not in {"EQUITY", "ETF", "INDEX"}:
@@ -157,12 +168,18 @@ class MarketDataService:
         with self._lock:
             cached = self._cache.get(cache_key)
             if cached and (now - cached.fetched_at) < self._ttl:
+                self._cache.move_to_end(cache_key)
                 return cached
+            if cached:
+                del self._cache[cache_key]
 
         fetched = self._fetch_from_yahoo(symbol, interval)
 
         with self._lock:
             self._cache[cache_key] = fetched
+            self._cache.move_to_end(cache_key)
+            while len(self._cache) > self._max_size:
+                self._cache.popitem(last=False)
         return fetched
 
     def _fetch_from_yahoo(self, symbol: str, interval: IntervalType) -> CachedHistory:
@@ -244,8 +261,8 @@ class MarketDataService:
             name = str(info.get("shortName") or info.get("longName") or name)
             exchange = str(info.get("exchange") or exchange)
             currency = str(info.get("currency") or currency)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Yahoo metadata lookup fallback for '%s': %s", symbol, exc)
 
         return name, exchange, currency or "USD"
 

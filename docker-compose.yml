@@ -3,8 +3,26 @@ services:
     build: .
     container_name: stock-regression
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "${PORT:-8000}:8000"
+      - "127.0.0.1:${PORT:-8000}:8000"
     environment:
       - PORT=8000
       - CACHE_TTL_SECONDS=${CACHE_TTL_SECONDS:-1800}
+      - CACHE_MAX_SIZE=${CACHE_MAX_SIZE:-256}
+      - RATE_LIMIT_PER_MINUTE=${RATE_LIMIT_PER_MINUTE:-60}
+      - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-true}
+      - ENABLE_HSTS=${ENABLE_HSTS:-true}
+      - ENABLE_DOCS=${ENABLE_DOCS:-false}
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.0"

@@ -303,13 +303,25 @@
   }
 
   function renderComparisons(comparisons, currency) {
+    els.comparisonTbody.replaceChildren();
     if (!comparisons || comparisons.length === 0) {
-      els.comparisonTbody.innerHTML =
-        '<tr><td colspan="8" class="table-empty">Historique trop court pour comparer 10 ans et 20 ans.</td></tr>';
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 8;
+      td.className = "table-empty";
+      td.textContent = "Historique trop court pour comparer 10 ans et 20 ans.";
+      tr.appendChild(td);
+      els.comparisonTbody.appendChild(tr);
       return;
     }
 
-    els.comparisonTbody.innerHTML = "";
+    const makeTextCell = (text, className = "") => {
+      const td = document.createElement("td");
+      if (className) td.className = className;
+      td.textContent = text;
+      return td;
+    };
+
     for (const row of comparisons) {
       const tr = document.createElement("tr");
       if (state.horizon === row.horizon_key) {
@@ -317,16 +329,34 @@
       }
       tr.tabIndex = 0;
 
-      tr.innerHTML = `
-        <td><strong>${row.label}</strong> <span class="stock-meta">(${fmtNum(row.actual_years, 1)} a)</span></td>
-        <td class="mono">${row.cagr_pct !== null ? `${fmtSignedPct(row.cagr_pct, 1)} / an` : "—"}</td>
-        <td class="mono">${row.hiboo_volatility_pct !== null ? `${fmtNum(row.hiboo_volatility_pct, 1)} %` : "—"}</td>
-        <td class="mono">${fmtNum(row.r_squared, 3)}</td>
-        <td class="mono">${fmtCurrency(row.theoretical_price, currency)}</td>
-        <td class="mono">${fmtSignedPct(row.deviation_pct, 1)}</td>
-        <td class="mono">${fmtSignedSigma(row.z_score)}</td>
-        <td><span class="zone-pill" data-zone="${row.valuation_code}">${row.valuation_label}</span></td>
-      `;
+      const horizonCell = document.createElement("td");
+      const strong = document.createElement("strong");
+      strong.textContent = row.label;
+      const yearsSpan = document.createElement("span");
+      yearsSpan.className = "stock-meta";
+      yearsSpan.textContent = ` (${fmtNum(row.actual_years, 1)} a)`;
+      horizonCell.append(strong, yearsSpan);
+
+      const zoneCell = document.createElement("td");
+      const pill = document.createElement("span");
+      pill.className = "zone-pill";
+      pill.dataset.zone = row.valuation_code;
+      pill.textContent = row.valuation_label;
+      zoneCell.appendChild(pill);
+
+      tr.append(
+        horizonCell,
+        makeTextCell(row.cagr_pct !== null ? `${fmtSignedPct(row.cagr_pct, 1)} / an` : "—", "mono"),
+        makeTextCell(
+          row.hiboo_volatility_pct !== null ? `${fmtNum(row.hiboo_volatility_pct, 1)} %` : "—",
+          "mono"
+        ),
+        makeTextCell(fmtNum(row.r_squared, 3), "mono"),
+        makeTextCell(fmtCurrency(row.theoretical_price, currency), "mono"),
+        makeTextCell(fmtSignedPct(row.deviation_pct, 1), "mono"),
+        makeTextCell(fmtSignedSigma(row.z_score), "mono"),
+        zoneCell
+      );
 
       const selectHorizon = () => {
         state.horizon = row.horizon_key;
@@ -347,7 +377,7 @@
   }
 
   function renderMethodology(notes) {
-    els.methodologyNotes.innerHTML = "";
+    els.methodologyNotes.replaceChildren();
     for (const note of notes || []) {
       const li = document.createElement("li");
       li.textContent = note;
@@ -368,7 +398,7 @@
   function renderDropdown(items) {
     state.searchResults = items;
     state.activeSearchIndex = -1;
-    els.listbox.innerHTML = "";
+    els.listbox.replaceChildren();
 
     if (!items.length) {
       closeDropdown();

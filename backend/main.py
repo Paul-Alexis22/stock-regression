@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import date
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.market_data import MarketDataError, MarketDataService, POPULAR_STOCKS
+from backend.market_data import POPULAR_STOCKS, MarketDataError, MarketDataService
 from backend.models import (
     HorizonComparison,
     HorizonType,
@@ -21,9 +22,21 @@ from backend.models import (
     StockSearchResponse,
 )
 from backend.regression import PriceObservation, compute_regression, evaluate_stability
+from backend.security import (
+    RateLimitMiddleware,
+    SecurityHeadersMiddleware,
+    SlidingWindowRateLimiter,
+    parse_bool_env,
+    parse_cors_origins,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
+
+ENABLE_DOCS = parse_bool_env("ENABLE_DOCS", default=True)
+ENABLE_HSTS = parse_bool_env("ENABLE_HSTS", default=False)
+TRUST_PROXY_HEADERS = parse_bool_env("TRUST_PROXY_HEADERS", default=False)
+RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
 
 app = FastAPI(
     title="Stock Regression — Méthode Hiboo (10 ans / 20 ans)",
@@ -32,13 +45,34 @@ app = FastAPI(
         "(10 ans, 20 ans, depuis 2003, depuis 1992 ou période libre) fidèle à la méthodologie Hiboo."
     ),
     version="0.2.0",
+    docs_url="/docs" if ENABLE_DOCS else None,
+    redoc_url="/redoc" if ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if ENABLE_DOCS else None,
 )
 
+rate_limiter = SlidingWindowRateLimiter(
+    max_requests=RATE_LIMIT_PER_MINUTE,
+    window_seconds=60,
+)
+
+cors_origins = parse_cors_origins()
+if cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_methods=["GET"],
+        allow_headers=["Accept", "Content-Type"],
+    )
+
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET"],
-    allow_headers=["*"],
+    RateLimitMiddleware,
+    limiter=rate_limiter,
+    trust_proxy_headers=TRUST_PROXY_HEADERS,
+)
+app.add_middleware(
+    SecurityHeadersMiddleware,
+    enable_hsts=ENABLE_HSTS,
+    trust_proxy_headers=TRUST_PROXY_HEADERS,
 )
 
 market_service = MarketDataService()
