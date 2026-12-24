@@ -25,16 +25,21 @@ stock-regression/
 │   ├── main.py          # Serveur FastAPI + routes API + fichiers statiques
 │   ├── models.py        # Schémas Pydantic
 │   ├── regression.py    # Moteur mathématique Hiboo (OLS log-normal, ±1σ/±2σ, volatilité, stabilité)
-│   └── market_data.py   # Client Yahoo Finance (yfinance) + cache mémoire TTL
+│   ├── market_data.py   # Client Yahoo Finance (yfinance) + cache LRU/TTL borné
+│   └── security.py      # Headers HTTP défensifs (CSP/Trusted Types, HSTS) & rate limiting anti-spoofing
 ├── frontend/
-│   ├── index.html       # Interface HTML5 sémantique
+│   ├── index.html       # Interface HTML5 sémantique (zéro script inline)
 │   ├── css/styles.css   # Design system responsive (clair/sombre)
 │   └── js/
 │       ├── chart.js     # Graphique Canvas HiDPI (bleu/rouge Hiboo, log & linéaire)
-│       └── app.js       # Contrôleur UI, autocomplétion et diagnostics
-├── tests/               # Tests unitaires mathématiques et tests API
-├── Dockerfile           # Image Docker de production
-└── docker-compose.yml   # Orchestration prête pour VPS
+│       └── app.js       # Contrôleur UI, autocomplétion et diagnostics (zéro innerHTML)
+├── tests/
+│   ├── unit/            # Tests unitaires (mathématiques, cache/données, sécurité)
+│   └── integration/     # Tests d'intégration FastAPI & sécurité HTTP
+├── .github/workflows/
+│   └── ci.yml           # Pipeline CI (Ruff, Bandit, Node check, Pytest >= 85 %, Docker build)
+├── Dockerfile           # Image Docker de production (non-root, XDG_CACHE_HOME=/tmp/.cache)
+└── docker-compose.yml   # Orchestration durcie prête pour VPS
 ```
 
 ## Démarrage local
@@ -64,8 +69,37 @@ docker compose up -d --build
 - `GET /api/stocks/search?q=loreal` — Autocomplétion de tickers
 - `GET /api/stocks/{symbol}/regression?horizon=20y&price_type=adj_close&mode=log&interval=1wk` — Calcul complet de la droite de régression, des canaux $\pm 1\sigma$ / $\pm 2\sigma$, de la stabilité 10A/20A et du tableau multi-horizons (supporte aussi `horizon=custom&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD`)
 
-## Tests
+## Sécurité (prêt pour VPS)
+
+- **Headers HTTP défensifs** (`backend/security.py`) : CSP stricte avec **Trusted Types** (`require-trusted-types-for 'script'`, `script-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `COOP`/`CORP` et HSTS activable derrière un reverse proxy HTTPS (`ENABLE_HSTS=true`, `TRUST_PROXY_HEADERS=true`).
+- **Zéro sink DOM XSS** : aucun `innerHTML`, `outerHTML` ou handler inline dans le frontend (`frontend/js/*.js`, `frontend/index.html`).
+- **CORS restrictif & anti-abus** : aucune origine wildcard (`*`) par défaut (`CORS_ORIGINS` configurable), rate limiting glissant par IP (`RATE_LIMIT_PER_MINUTE=60`) résistant au spoofing `X-Forwarded-For` (priorité à `X-Real-IP`, sinon dernier hop ajouté par le reverse proxy), et cache LRU+TTL borné (`CACHE_MAX_SIZE=256`).
+- **Conteneur Docker durci** : utilisateur non-root `appuser`, système de fichiers `read_only: true` avec `tmpfs` sur `/tmp` et `XDG_CACHE_HOME=/tmp/.cache` (pour le cache SQLite `yfinance`), `cap_drop: [ALL]`, `no-new-privileges:true`, liaison sur `127.0.0.1` uniquement (à exposer via Nginx/Caddy HTTPS) et `.dockerignore`.
+
+## Tests & Pipeline CI
+
+Installer les dépendances de développement :
 
 ```bash
-pytest -v
+pip install -r requirements-dev.txt
 ```
+
+Exécuter la pipeline complète en local :
+
+```bash
+# Lint & audit de sécurité statique
+ruff check backend tests
+bandit -r backend -ll
+node --check frontend/js/chart.js && node --check frontend/js/app.js
+
+# Tests unitaires (mathématiques, cache/données, sécurité)
+pytest -m unit -v
+
+# Tests d'intégration HTTP & sécurité
+pytest -m "integration or security" -v
+
+# Suite complète avec rapport de couverture (seuil CI : 85 %)
+pytest --cov=backend --cov-report=term-missing --cov-fail-under=85
+```
+
+Le workflow GitHub Actions [`.github/workflows/ci.yml`](.github/workflows/ci.yml) exécute automatiquement ces vérifications ainsi que le build Docker sur chaque `push` et `pull_request` vers `main`.
