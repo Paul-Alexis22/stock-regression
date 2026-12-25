@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -21,8 +22,20 @@ logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "1800"))
 CACHE_MAX_SIZE = int(os.getenv("CACHE_MAX_SIZE", "256"))
+SEARCH_CACHE_TTL_SECONDS = int(os.getenv("SEARCH_CACHE_TTL_SECONDS", "600"))
+SEARCH_CACHE_MAX_SIZE = int(os.getenv("SEARCH_CACHE_MAX_SIZE", "256"))
+METADATA_CACHE_MAX_SIZE = 512
+YAHOO_TIMEOUT_SECONDS = float(os.getenv("YAHOO_TIMEOUT_SECONDS", "6"))
 
 SYMBOL_PATTERN = re.compile(r"^[A-Za-z0-9^.=_-]{1,20}$")
+
+
+def _normalize_search_text(text: str) -> str:
+    """Fold accents, lowercase, and strip apostrophes/hyphens for flexible ticker/name matching."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    without_marks = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return without_marks.lower().replace("'", "").replace("\u2019", "").replace("-", "").strip()
+
 
 # Popular equities frequently analyzed with Hiboo-style long-term regression (PEA / EU / US / Indices)
 POPULAR_STOCKS: list[StockSearchItem] = [
@@ -61,6 +74,17 @@ POPULAR_BY_SYMBOL: dict[str, StockSearchItem] = {
     item.symbol.upper(): item for item in POPULAR_STOCKS
 }
 
+# Precomputed normalized index for fast accent-insensitive local autocomplete
+_POPULAR_SEARCH_INDEX: list[tuple[StockSearchItem, str, str, str]] = [
+    (
+        item,
+        _normalize_search_text(item.symbol),
+        _normalize_search_text(item.name),
+        _normalize_search_text(item.sector),
+    )
+    for item in POPULAR_STOCKS
+]
+
 
 @dataclass
 class CachedHistory:
@@ -78,21 +102,50 @@ class MarketDataError(Exception):
 
 
 class MarketDataService:
-    """Thread-safe Yahoo Finance client with bounded in-memory LRU + TTL cache."""
+    """Thread-safe Yahoo Finance client with bounded in-memory LRU + TTL caches (no database)."""
 
     def __init__(
         self,
         ttl_seconds: int = CACHE_TTL_SECONDS,
         max_size: int = CACHE_MAX_SIZE,
+        search_ttl_seconds: int = SEARCH_CACHE_TTL_SECONDS,
+        search_max_size: int = SEARCH_CACHE_MAX_SIZE,
+        yahoo_timeout: float = YAHOO_TIMEOUT_SECONDS,
     ) -> None:
         self._ttl = ttl_seconds
         self._max_size = max(1, max_size)
+        self._search_ttl = search_ttl_seconds
+        self._search_max_size = max(1, search_max_size)
+        self._yahoo_timeout = yahoo_timeout
         self._cache: OrderedDict[tuple[str, str], CachedHistory] = OrderedDict()
+        self._search_cache: OrderedDict[tuple[str, int], tuple[float, list[StockSearchItem]]] = OrderedDict()
+        self._metadata_cache: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
+        self._inflight_locks: dict[tuple[str, str], threading.Lock] = {}
         self._lock = threading.Lock()
 
     def clear_cache(self) -> None:
         with self._lock:
             self._cache.clear()
+            self._search_cache.clear()
+            self._metadata_cache.clear()
+            self._inflight_locks.clear()
+
+    def _store_metadata(self, symbol: str, name: str, exchange: str, currency: str) -> None:
+        """Store or enrich bounded LRU ticker metadata without overwriting known currency."""
+        with self._lock:
+            existing = self._metadata_cache.get(symbol)
+            if existing:
+                old_name, old_exchange, old_currency = existing
+                merged_name = name if (name and name != symbol) else old_name
+                merged_exchange = exchange or old_exchange
+                merged_currency = currency or old_currency
+                self._metadata_cache[symbol] = (merged_name, merged_exchange, merged_currency)
+                self._metadata_cache.move_to_end(symbol)
+            else:
+                self._metadata_cache[symbol] = (name, exchange, currency)
+                self._metadata_cache.move_to_end(symbol)
+                while len(self._metadata_cache) > METADATA_CACHE_MAX_SIZE:
+                    self._metadata_cache.popitem(last=False)
 
     @staticmethod
     def normalize_symbol(raw_symbol: str) -> str:
@@ -104,29 +157,66 @@ class MarketDataService:
         return symbol
 
     def search(self, query: str, limit: int = 12) -> list[StockSearchItem]:
-        """Search stocks combining curated PEA/EU/US list and live Yahoo Finance search."""
+        """Search stocks combining ranked curated list and cached live Yahoo Finance search."""
         cleaned = query.strip()
         if not cleaned:
             return POPULAR_STOCKS[:limit]
 
-        q_lower = cleaned.lower()
-        results: list[StockSearchItem] = []
-        seen: set[str] = set()
+        norm_q = _normalize_search_text(cleaned)
+        if not norm_q:
+            return POPULAR_STOCKS[:limit]
 
-        # 1. Exact or prefix match in curated popular list first
-        for item in POPULAR_STOCKS:
-            if (
-                q_lower in item.symbol.lower()
-                or q_lower in item.name.lower()
-                or q_lower in item.sector.lower()
-            ):
-                results.append(item)
-                seen.add(item.symbol.upper())
+        cache_key = (norm_q, limit)
+        now = time.monotonic()
 
-        # 2. Live Yahoo Finance autocomplete for global ticker coverage
-        if len(results) < limit:
+        with self._lock:
+            cached = self._search_cache.get(cache_key)
+            if cached:
+                cached_at, cached_items = cached
+                if (now - cached_at) < self._search_ttl:
+                    self._search_cache.move_to_end(cache_key)
+                    return list(cached_items)
+                del self._search_cache[cache_key]
+
+        # 1. Ranked accent-insensitive match in curated popular list first
+        upper_q = cleaned.upper()
+        ranked_matches: list[tuple[int, int, StockSearchItem]] = []
+        for idx, (item, norm_sym, norm_name, norm_sector) in enumerate(_POPULAR_SEARCH_INDEX):
+            if item.symbol.upper() == upper_q:
+                rank = 0
+            elif norm_sym.startswith(norm_q):
+                rank = 1
+            elif norm_name.startswith(norm_q):
+                rank = 2
+            elif norm_q in norm_sym or norm_q in norm_name or norm_q in norm_sector:
+                rank = 3
+            else:
+                continue
+            ranked_matches.append((rank, idx, item))
+
+        ranked_matches.sort(key=lambda entry: (entry[0], entry[1]))
+        results: list[StockSearchItem] = [entry[2] for entry in ranked_matches]
+        seen: set[str] = {item.symbol.upper() for item in results}
+
+        # 2. Live Yahoo Finance autocomplete only when needed for global coverage
+        skip_live = (
+            len(results) >= limit
+            or len(cleaned) < 2
+            or upper_q in POPULAR_BY_SYMBOL
+        )
+        live_failed = False
+
+        if not skip_live:
             try:
-                search_obj = yf.Search(cleaned, max_results=limit)
+                search_obj = yf.Search(
+                    cleaned,
+                    max_results=limit,
+                    news_count=0,
+                    lists_count=0,
+                    recommended=0,
+                    include_cb=False,
+                    timeout=self._yahoo_timeout,
+                )
                 quotes = getattr(search_obj, "quotes", None) or []
                 for quote in quotes:
                     symbol = str(quote.get("symbol") or "").upper()
@@ -142,6 +232,7 @@ class MarketDataService:
                     )
                     exchange = str(quote.get("exchDisp") or quote.get("exchange") or "")
                     sector = str(quote.get("sectorDisp") or quote.get("sector") or quote_type.title())
+                    self._store_metadata(symbol, name, exchange, "")
                     results.append(
                         StockSearchItem(
                             symbol=symbol,
@@ -155,12 +246,21 @@ class MarketDataService:
                     if len(results) >= limit:
                         break
             except Exception as exc:  # pragma: no cover - network dependent
+                live_failed = True
                 logger.warning("Yahoo Finance live search failed for '%s': %s", cleaned, exc)
 
-        return results[:limit]
+        final_results = results[:limit]
+        if not live_failed:
+            with self._lock:
+                self._search_cache[cache_key] = (time.monotonic(), final_results)
+                self._search_cache.move_to_end(cache_key)
+                while len(self._search_cache) > self._search_max_size:
+                    self._search_cache.popitem(last=False)
+
+        return list(final_results)
 
     def get_history(self, raw_symbol: str, interval: IntervalType = "1wk") -> CachedHistory:
-        """Fetch full available history for a ticker & interval, serving from cache when fresh."""
+        """Fetch full available history with single-flight locking and LRU+TTL cache."""
         symbol = self.normalize_symbol(raw_symbol)
         cache_key = (symbol, interval)
         now = time.monotonic()
@@ -173,14 +273,32 @@ class MarketDataService:
             if cached:
                 del self._cache[cache_key]
 
-        fetched = self._fetch_from_yahoo(symbol, interval)
+            key_lock = self._inflight_locks.get(cache_key)
+            if key_lock is None:
+                key_lock = threading.Lock()
+                self._inflight_locks[cache_key] = key_lock
 
-        with self._lock:
-            self._cache[cache_key] = fetched
-            self._cache.move_to_end(cache_key)
-            while len(self._cache) > self._max_size:
-                self._cache.popitem(last=False)
-        return fetched
+        with key_lock:
+            try:
+                now = time.monotonic()
+                with self._lock:
+                    cached = self._cache.get(cache_key)
+                    if cached and (now - cached.fetched_at) < self._ttl:
+                        self._cache.move_to_end(cache_key)
+                        return cached
+
+                fetched = self._fetch_from_yahoo(symbol, interval)
+
+                with self._lock:
+                    self._cache[cache_key] = fetched
+                    self._cache.move_to_end(cache_key)
+                    while len(self._cache) > self._max_size:
+                        self._cache.popitem(last=False)
+                return fetched
+            finally:
+                with self._lock:
+                    if self._inflight_locks.get(cache_key) is key_lock:
+                        del self._inflight_locks[cache_key]
 
     def _fetch_from_yahoo(self, symbol: str, interval: IntervalType) -> CachedHistory:
         ticker = yf.Ticker(symbol)
@@ -189,12 +307,13 @@ class MarketDataService:
 
         # Some Yahoo Finance endpoints intermittently return empty for period1/period2
         # (used by period="max" and start=...) on specific Euronext tickers; fall back
-        # to explicit range-based periods ("20y", "10y").
+        # to explicit range-based periods ("20y", "10y"). actions=False omits dividend/split
+        # event columns while preserving "Adj Close" for total-return calculations.
         fetch_attempts = (
-            {"period": "max", "interval": interval, "auto_adjust": False},
-            {"start": "1990-01-01", "interval": interval, "auto_adjust": False},
-            {"period": "20y", "interval": interval, "auto_adjust": False},
-            {"period": "10y", "interval": interval, "auto_adjust": False},
+            {"period": "max", "interval": interval, "auto_adjust": False, "actions": False, "timeout": self._yahoo_timeout},
+            {"start": "1990-01-01", "interval": interval, "auto_adjust": False, "actions": False, "timeout": self._yahoo_timeout},
+            {"period": "20y", "interval": interval, "auto_adjust": False, "actions": False, "timeout": self._yahoo_timeout},
+            {"period": "10y", "interval": interval, "auto_adjust": False, "actions": False, "timeout": self._yahoo_timeout},
         )
         for kwargs in fetch_attempts:
             try:
@@ -217,11 +336,16 @@ class MarketDataService:
         close_series: list[PriceObservation] = []
         adj_close_series: list[PriceObservation] = []
 
-        has_adj = "Adj Close" in df.columns
-        for idx, row in df.iterrows():
-            obs_date = idx.date() if hasattr(idx, "date") else date.fromisoformat(str(idx)[:10])
-            close_val = self._safe_float(row.get("Close"))
-            adj_val = self._safe_float(row.get("Adj Close")) if has_adj else close_val
+        obs_dates = [
+            idx.date() if hasattr(idx, "date") else date.fromisoformat(str(idx)[:10])
+            for idx in df.index
+        ]
+        close_vals = df["Close"].tolist() if "Close" in df.columns else [None] * len(obs_dates)
+        adj_vals = df["Adj Close"].tolist() if "Adj Close" in df.columns else close_vals
+
+        for obs_date, raw_close, raw_adj in zip(obs_dates, close_vals, adj_vals, strict=True):
+            close_val = self._safe_float(raw_close)
+            adj_val = self._safe_float(raw_adj)
 
             if close_val is not None and close_val > 0:
                 close_series.append(PriceObservation(obs_date=obs_date, price=close_val))
@@ -247,24 +371,54 @@ class MarketDataService:
             fetched_at=time.monotonic(),
         )
 
-    @staticmethod
-    def _resolve_metadata(symbol: str, ticker: Any) -> tuple[str, str, str]:
+    def _resolve_metadata(self, symbol: str, ticker: Any) -> tuple[str, str, str]:
         curated = POPULAR_BY_SYMBOL.get(symbol)
         if curated:
             return curated.name, curated.exchange, curated.currency or "USD"
 
-        name = symbol
-        exchange = ""
-        currency = ""
-        try:
-            info = ticker.info or {}
-            name = str(info.get("shortName") or info.get("longName") or name)
-            exchange = str(info.get("exchange") or exchange)
-            currency = str(info.get("currency") or currency)
-        except Exception as exc:
-            logger.debug("Yahoo metadata lookup fallback for '%s': %s", symbol, exc)
+        with self._lock:
+            cached_meta = self._metadata_cache.get(symbol)
+            if cached_meta:
+                self._metadata_cache.move_to_end(symbol)
 
-        return name, exchange, currency or "USD"
+        name = cached_meta[0] if cached_meta else ""
+        exchange = cached_meta[1] if cached_meta else ""
+        currency = cached_meta[2] if cached_meta else ""
+
+        # Read history_metadata populated during ticker.history() (zero extra network calls)
+        try:
+            hm = getattr(ticker, "history_metadata", None) or {}
+            if isinstance(hm, dict):
+                hm_name = str(hm.get("shortName") or hm.get("longName") or "").strip()
+                hm_exchange = str(hm.get("fullExchangeName") or hm.get("exchangeName") or "").strip()
+                hm_currency = str(hm.get("currency") or "").strip()
+                if not name or name == symbol:
+                    name = hm_name or name
+                if not exchange:
+                    exchange = hm_exchange
+                if not currency:
+                    currency = hm_currency
+        except Exception as exc:
+            logger.debug("Yahoo history_metadata lookup failed for '%s': %s", symbol, exc)
+
+        # Slow fallback to ticker.info only when human name or currency is still missing
+        if not name or name == symbol or not currency:
+            try:
+                info = ticker.info or {}
+                if not name or name == symbol:
+                    name = str(info.get("shortName") or info.get("longName") or name)
+                if not exchange:
+                    exchange = str(info.get("exchange") or exchange)
+                if not currency:
+                    currency = str(info.get("currency") or currency)
+            except Exception as exc:
+                logger.debug("Yahoo metadata lookup fallback for '%s': %s", symbol, exc)
+
+        final_name = name or symbol
+        final_exchange = exchange
+        final_currency = currency or "USD"
+        self._store_metadata(symbol, final_name, final_exchange, final_currency)
+        return final_name, final_exchange, final_currency
 
     @staticmethod
     def _safe_float(value: Any) -> float | None:
