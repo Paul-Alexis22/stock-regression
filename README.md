@@ -25,7 +25,7 @@ stock-regression/
 │   ├── main.py          # Serveur FastAPI + routes API + fichiers statiques
 │   ├── models.py        # Schémas Pydantic
 │   ├── regression.py    # Moteur mathématique Hiboo (OLS log-normal, ±1σ/±2σ, volatilité, stabilité)
-│   ├── market_data.py   # Client Yahoo Finance (yfinance) + cache LRU/TTL borné
+│   ├── market_data.py   # Client Yahoo Finance (yfinance), caches LRU/TTL mémoire (historique, recherche, métadonnées) & single-flight
 │   └── security.py      # Headers HTTP défensifs (CSP/Trusted Types, HSTS) & rate limiting anti-spoofing
 ├── frontend/
 │   ├── index.html       # Interface HTML5 sémantique (zéro script inline)
@@ -73,7 +73,7 @@ docker compose up -d --build
 
 - **Headers HTTP défensifs** (`backend/security.py`) : CSP stricte avec **Trusted Types** (`require-trusted-types-for 'script'`, `script-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `COOP`/`CORP` et HSTS activable derrière un reverse proxy HTTPS (`ENABLE_HSTS=true`, `TRUST_PROXY_HEADERS=true`).
 - **Zéro sink DOM XSS** : aucun `innerHTML`, `outerHTML` ou handler inline dans le frontend (`frontend/js/*.js`, `frontend/index.html`).
-- **CORS restrictif & anti-abus** : aucune origine wildcard (`*`) par défaut (`CORS_ORIGINS` configurable), rate limiting glissant par IP (`RATE_LIMIT_PER_MINUTE=60`) résistant au spoofing `X-Forwarded-For` (priorité à `X-Real-IP`, sinon dernier hop ajouté par le reverse proxy), et cache LRU+TTL borné (`CACHE_MAX_SIZE=256`).
+- **CORS restrictif & anti-abus** : aucune origine wildcard (`*`) par défaut (`CORS_ORIGINS` configurable), rate limiting glissant par IP (`RATE_LIMIT_PER_MINUTE=60`) résistant au spoofing `X-Forwarded-For` (priorité à `X-Real-IP`, sinon dernier hop ajouté par le reverse proxy), et caches mémoire LRU+TTL bornés sans base de données (`CACHE_MAX_SIZE=256`, `SEARCH_CACHE_MAX_SIZE=256`, métadonnées via `history_metadata` + déduplication *single-flight*).
 - **Conteneur Docker durci** : utilisateur non-root `appuser`, système de fichiers `read_only: true` avec `tmpfs` sur `/tmp` et `XDG_CACHE_HOME=/tmp/.cache` (pour le cache SQLite `yfinance`), `cap_drop: [ALL]`, `no-new-privileges:true`, liaison sur `127.0.0.1` uniquement (à exposer via Nginx/Caddy HTTPS) et `.dockerignore`.
 
 ## Tests & Pipeline CI

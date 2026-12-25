@@ -18,9 +18,14 @@
     interval: "1wk",
     show2Sigma: true,
     searchResults: [],
+    popularStocks: [],
     activeSearchIndex: -1,
     abortController: null,
+    searchAbortController: null,
   };
+
+  const SEARCH_CACHE_MAX_SIZE = 64;
+  const searchCache = new Map();
 
   const els = {
     form: document.getElementById("search-form"),
@@ -473,26 +478,146 @@
     loadRegression();
   }
 
-  async function fetchSearchSuggestions(query) {
+  function normalizeSearchText(str) {
+    return String(str || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/['’\-]/g, "")
+      .toLowerCase()
+      .trim();
+  }
+
+  function storeSearchCache(key, items) {
+    if (searchCache.has(key)) {
+      searchCache.delete(key);
+    } else if (searchCache.size >= SEARCH_CACHE_MAX_SIZE) {
+      const oldestKey = searchCache.keys().next().value;
+      searchCache.delete(oldestKey);
+    }
+    searchCache.set(key, items);
+  }
+
+  function filterPopularLocally(query, limit = 10) {
+    const normQ = normalizeSearchText(query);
+    if (!normQ) return state.popularStocks.slice(0, limit);
+    const upperQ = query.trim().toUpperCase();
+    const ranked = [];
+    state.popularStocks.forEach((item, idx) => {
+      const sym = normalizeSearchText(item.symbol);
+      const name = normalizeSearchText(item.name);
+      const sector = normalizeSearchText(item.sector);
+      let rank = -1;
+      if (item.symbol.toUpperCase() === upperQ) rank = 0;
+      else if (sym.startsWith(normQ)) rank = 1;
+      else if (name.startsWith(normQ)) rank = 2;
+      else if (sym.includes(normQ) || name.includes(normQ) || sector.includes(normQ)) rank = 3;
+      if (rank >= 0) ranked.push({ rank, idx, item });
+    });
+    ranked.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
+    return ranked.slice(0, limit).map((entry) => entry.item);
+  }
+
+  async function preloadPopularStocks() {
     try {
-      const resp = await fetch(`/api/stocks/search?q=${encodeURIComponent(query)}&limit=10`);
+      const resp = await fetch("/api/stocks/popular");
       if (!resp.ok) return;
       const payload = await resp.json();
-      renderDropdown(payload.results || []);
+      state.popularStocks = payload.results || [];
     } catch {
+      // Non-blocking; falls back to live /api/stocks/search
+    }
+  }
+
+  async function fetchSearchSuggestions(query) {
+    const trimmed = query.trim();
+    const normQ = normalizeSearchText(trimmed);
+
+    if (state.searchAbortController) {
+      state.searchAbortController.abort();
+      state.searchAbortController = null;
+    }
+
+    if (normQ && searchCache.has(normQ)) {
+      const cached = searchCache.get(normQ);
+      if (normalizeSearchText(els.input.value) === normQ) {
+        renderDropdown(cached);
+      }
+      return;
+    }
+
+    const controller = new AbortController();
+    state.searchAbortController = controller;
+
+    try {
+      const resp = await fetch(`/api/stocks/search?q=${encodeURIComponent(trimmed)}&limit=10`, {
+        signal: controller.signal,
+      });
+      if (!resp.ok) return;
+      const payload = await resp.json();
+      const results = payload.results || [];
+      if (normQ) {
+        storeSearchCache(normQ, results);
+      }
+      if (normalizeSearchText(els.input.value) === normQ) {
+        renderDropdown(results);
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
       // Ignore transient network errors
+    } finally {
+      if (state.searchAbortController === controller) {
+        state.searchAbortController = null;
+      }
     }
   }
 
   els.input.addEventListener("input", () => {
     clearTimeout(searchTimer);
+    if (state.searchAbortController) {
+      state.searchAbortController.abort();
+      state.searchAbortController = null;
+    }
+
     const q = els.input.value.trim();
-    searchTimer = setTimeout(() => fetchSearchSuggestions(q), 180);
+    if (!q) {
+      if (state.popularStocks.length) {
+        renderDropdown(state.popularStocks.slice(0, 10));
+      } else {
+        fetchSearchSuggestions("");
+      }
+      return;
+    }
+
+    // Immediate 0 ms feedback from local curated catalog
+    const localMatches = filterPopularLocally(q, 10);
+    if (localMatches.length) {
+      renderDropdown(localMatches);
+    }
+
+    // Skip remote call for 1-char input or exact curated symbol match
+    const exactCurated = state.popularStocks.some(
+      (item) => item.symbol.toUpperCase() === q.toUpperCase()
+    );
+    if (q.length < 2 || exactCurated) {
+      return;
+    }
+
+    const normQ = normalizeSearchText(q);
+    if (searchCache.has(normQ)) {
+      renderDropdown(searchCache.get(normQ));
+      return;
+    }
+
+    searchTimer = setTimeout(() => fetchSearchSuggestions(q), 220);
   });
 
   els.input.addEventListener("focus", () => {
     if (!els.input.value.trim()) {
-      fetchSearchSuggestions("");
+      if (state.popularStocks.length) {
+        renderDropdown(state.popularStocks.slice(0, 10));
+      } else {
+        fetchSearchSuggestions("");
+      }
     }
   });
 
@@ -611,5 +736,6 @@
   });
 
   readUrlParams();
+  preloadPopularStocks();
   loadRegression();
 })();

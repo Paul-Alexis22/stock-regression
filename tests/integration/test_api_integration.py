@@ -52,6 +52,23 @@ def test_popular_and_search_endpoints(api_client: TestClient, monkeypatch) -> No
     assert any(item["symbol"] == "AI.PA" for item in body["results"])
 
 
+def test_search_endpoint_accent_insensitive_without_network(
+    api_client: TestClient, monkeypatch
+) -> None:
+    from backend import market_data
+
+    class EmptySearch:
+        def __init__(self, _q: str, **_kwargs) -> None:
+            self.quotes = []
+
+    monkeypatch.setattr(market_data.yf, "Search", EmptySearch)
+    resp = api_client.get("/api/stocks/search?q=loreal&limit=5")
+    assert resp.status_code == 200
+    results = resp.json()["results"]
+    assert results
+    assert results[0]["symbol"] == "OR.PA"
+
+
 @pytest.mark.parametrize(
     "horizon",
     ["5y", "10y", "20y", "since_2003", "since_1992", "max"],
